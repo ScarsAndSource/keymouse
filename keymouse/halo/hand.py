@@ -1,0 +1,224 @@
+"""Your hand as a constellation, and the ring that shows where it points."""
+
+import math
+
+import numpy as np
+from PySide6.QtGui import QColor
+
+from keymouse.contracts import Pose
+from keymouse.halo import theme
+from keymouse.halo.theme import AURUM, EMBER, FROST, Follow, Ramp, clamp, smooth
+
+THUMB, INDEX = 4, 8
+TIPS = (4, 8, 12, 16, 20)
+PALM = [0, 5, 9, 13, 17]
+BONES = np.array(
+    [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11)]
+    + [(11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19)]
+    + [(19, 20)]
+)
+PALM_SHARE = 0.46  # wrist to middle knuckle, as a share of an open hand's height
+GAP = 6.0  # like on a star chart, the lines stop short of the stars
+GATHER_MS = 380.0
+FOLD_MS = 420.0
+
+
+def _scatter() -> np.ndarray:
+    """Where each star waits before there is a hand: a loose spiral, the same every time."""
+    i = np.arange(21)
+    angle = i * 2.39996 + 0.7
+    radius = 95 + 150 * ((i * 0.618) % 1)
+    return np.stack([np.cos(angle) * radius, np.sin(angle) * radius * 0.8], axis=1)
+
+
+SCATTER = _scatter()
+
+
+class Ghost:
+    """21 stars and thin lines. Never the camera image."""
+
+    def __init__(self, height_px: float, aspect: float, dpr: float):
+        self._height, self._aspect, self.dpr = height_px, aspect, dpr
+        self._scale: float | None = None  # screen pixels per image height
+        self._hold = np.zeros(2)  # from the point between thumb and index to the palm
+        self._joints = Follow()  # relative to the palm
+        self._palm = Follow()
+        self._seen = Ramp()
+        self._gather = Ramp()
+        self._folding = False
+
+    def palm(self, now: float) -> np.ndarray | None:
+        """Where letters come from and go back to."""
+        return None if self._palm.goal is None else self._palm.at(now)
+
+    def see(self, hand: np.ndarray, at, pinch: float, now: float, glide_ms: float) -> None:
+        """Place the hand so that thumb and index reach for `at`.
+
+        Closing a pinch moves the fingers, not the palm. So the palm keeps the distance it had
+        with the fingers open, instead of being pulled up as the tips come together. In a long
+        sweep it drifts, too slowly to notice, until the tips meet in the ring.
+        """
+        flat = hand[:, :2] * (self._aspect, 1.0)
+        # Knuckle width stands in when the palm is tilted away from the camera.
+        reach = max(math.dist(flat[0], flat[9]), 1.2 * math.dist(flat[5], flat[17]), 1e-3)
+        fit = self._height * PALM_SHARE / reach
+        palm = flat[PALM].mean(axis=0)
+        hold = palm - (flat[THUMB] + flat[INDEX]) / 2
+        if self._scale is None or self._seen.at(now) == 0:
+            self._scale, self._hold = fit, hold * fit
+            self._joints, self._palm = Follow(), Follow()
+        self._scale += (fit - self._scale) * 0.12
+        follow = 0.03 + 0.25 * (1 - clamp(pinch)) ** 4
+        self._hold = self._hold + (hold * self._scale - self._hold) * follow
+        self._joints.aim((flat - palm) * self._scale, now)
+        self._palm.aim(np.asarray(at) + self._hold, now, glide_ms)
+
+    def show(self, strength: float, now: float) -> None:
+        self._seen.to(strength, 220, now)
+
+    def assemble(self, share: float, now: float) -> None:
+        """How much of the constellation has found its place, 0..1."""
+        if share > 0:
+            self._folding = False
+        if not self._folding:
+            self._gather.to(share, GATHER_MS, now)
+
+    def fold(self, now: float) -> None:
+        """Everything goes back into the palm."""
+        self._folding = True
+        self._gather.to(0.0, FOLD_MS, now)
+        self._seen.to(0.0, FOLD_MS * 1.6, now)
+
+    def moving(self, now: float) -> bool:
+        parts = (self._seen, self._gather, self._joints, self._palm)
+        return self._seen.at(now) + self._seen.goal > 0 and any(p.moving(now) for p in parts)
+
+    def draw(self, scene, now: float) -> None:
+        seen, gather = self._seen.at(now), self._gather.at(now)
+        if self._joints.goal is None or seen <= 0 or gather <= 0:
+            return
+        joints, palm = self._joints.at(now), self._palm.at(now)
+        if self._folding:
+            home = joints * float(smooth(gather))
+            lit = np.full(21, clamp(gather * 3))
+        else:
+            # Nearer stars arrive first, each on its own slightly curved way in.
+            order = np.argsort(np.argsort(np.hypot(*SCATTER.T))) / 20
+            g = smooth(gather * 1.5 - 0.5 * order)[:, None]
+            swirl = SCATTER[:, ::-1] * (0.45, -0.45) * np.sin(g * math.pi)
+            home = joints + SCATTER * (1 - g) + swirl * (1 - g)
+            lit = np.clip(gather * 4 - order, 0, 1) * (0.45 + 0.55 * g[:, 0])
+        pts = home + palm
+        self._draw_bones(scene, pts, seen * clamp(gather * 3 - 2 if not self._folding else gather))
+        for i, (x, y) in enumerate(pts):
+            core = 2.5 if i in (THUMB, INDEX) else 2.0 if i in TIPS else 1.4
+            scene.sprite(theme.star(FROST, core, self.dpr), x, y, seen * float(lit[i]))
+        if self._folding:
+            flash = math.sin(math.pi * clamp(1 - gather)) ** 2 * clamp(2.2 - gather * 2.2)
+            scene.sprite(theme.glow(FROST, 26, self.dpr), *palm, flash, add=True)
+
+    def _draw_bones(self, scene, pts: np.ndarray, alpha: float) -> None:
+        a, b = pts[BONES[:, 0]], pts[BONES[:, 1]]
+        d = b - a
+        length = np.hypot(*d.T)
+        keep = length > GAP * 2 + 2
+        if alpha <= 0 or not keep.any():
+            return
+        cut = d[keep] / length[keep, None] * GAP
+        ends = np.concatenate([a[keep] + cut, b[keep] - cut], axis=1)
+        scene.lines(ends, FROST, 1.15, 0.62 * alpha)
+
+
+HOLD_INKS = {Pose.FIST: EMBER, Pose.THUMB_UP: AURUM, Pose.SHAKA: AURUM}
+TURN = 5760  # Qt counts sixteenths of a degree
+
+
+class Ring:
+    """Two arcs that turn and close like an iris as thumb and finger meet, then snap shut."""
+
+    OPEN, SHUT = 17.0, 7.5
+    SNAP_MS = 190.0
+
+    def __init__(self, dpr: float):
+        self.dpr = dpr
+        self._at = Follow()
+        self._pinch = Follow()
+        self._seen = Ramp()
+        self._down = Ramp()
+        self._hold = Follow()
+        self._hold_ink = FROST
+        self._snap_t0 = -math.inf
+        self._ink = FROST
+
+    def at(self, now: float) -> np.ndarray | None:
+        return None if self._at.goal is None else self._at.at(now)
+
+    def aim(self, at, now: float, glide_ms: float) -> None:
+        if self._seen.at(now) == 0:
+            self._at = Follow()
+        self._at.aim(at, now, glide_ms)
+
+    def show(self, strength: float, now: float) -> None:
+        self._seen.to(strength, 160, now)
+
+    def squeeze(self, pinch: float, down: bool, ink: QColor, now: float) -> None:
+        if down and not self._down.goal:
+            self._snap_t0 = now
+        self._down.to(float(down), 70, now)
+        self._pinch.aim([clamp(pinch)], now)
+        self._ink = ink
+
+    def charge(self, hold: tuple[Pose, float] | None, now: float) -> None:
+        """The arc that fills while a pose is held."""
+        if hold:
+            self._hold_ink = HOLD_INKS.get(hold[0], FROST)
+        self._hold.aim([clamp(hold[1]) if hold else 0.0], now, 0 if hold else 60)
+
+    def moving(self, now: float) -> bool:
+        parts = (self._at, self._pinch, self._seen, self._down, self._hold)
+        return any(p.moving(now) for p in parts) or now - self._snap_t0 < self.SNAP_MS
+
+    def draw(self, scene, now: float, hold_at=None) -> None:
+        """hold_at: where to charge when there is no ring yet, i.e. asleep."""
+        hold = float(self._hold.at(now)[0]) if self._hold.goal is not None else 0.0
+        seen = self._seen.at(now)
+        if seen > 0 and self._at.goal is not None and self._pinch.goal is not None:
+            self._draw_iris(scene, *self._at.at(now), seen, now)
+            hold_at = self._at.at(now)
+        if hold > 0.02 and hold_at is not None:
+            ink, spin = self._hold_ink, int(-hold * TURN)
+            scene.arcs(*hold_at, 29.0, [(1440, spin)], ink, 1.8, 0.35 + 0.65 * hold)
+            angle = math.pi / 2 - hold * 2 * math.pi
+            x, y = hold_at[0] + 29 * math.cos(angle), hold_at[1] - 29 * math.sin(angle)
+            scene.sprite(theme.star(ink, 2.0, self.dpr), x, y, clamp(hold * 6))
+
+    def _draw_iris(self, scene, x: float, y: float, seen: float, now: float) -> None:
+        pinch, down = float(self._pinch.at(now)[0]), self._down.at(now)
+        snap = clamp((now - self._snap_t0) / self.SNAP_MS)
+        shut = max(pinch * 0.86, down)
+        radius = self.OPEN + (self.SHUT - self.OPEN) * shut
+        radius -= 2.0 * math.sin(snap * math.pi) * (1 - snap)  # bites a little too far, then rests
+        gap = int(1100 * (1 - shut))
+        turn = int(720 + 1300 * shut)
+        arcs = [(turn + gap // 2 + k, TURN // 2 - gap) for k in (0, TURN // 2)]
+        alpha = seen * (0.6 + 0.4 * shut)
+        scene.arcs(x, y, radius, arcs, self._ink, 1.5 + 0.9 * down, alpha)
+        scene.sprite(theme.star(self._ink, 1.5, self.dpr), x, y, seen * (0.55 + 0.45 * shut))
+        if snap < 1:
+            flash = (1 - snap) ** 2 * seen
+            scene.sprite(theme.glow(self._ink, 30, self.dpr), x, y, flash * 0.8, add=True)
+
+
+class Pulse:
+    """One quiet circle leaving the place you clicked."""
+
+    MS = 280.0
+
+    def __init__(self, x: float, y: float, now: float):
+        self._at, self._t0 = (x, y), now
+        self.end = now + self.MS
+
+    def draw(self, scene, now: float) -> None:
+        u = (now - self._t0) / self.MS
+        x, y = self._at
+        scene.arcs(x, y, 8 + 20 * theme.ease_out(u), [(0, TURN)], FROST, 1.6 - u, (1 - u) ** 1.5)

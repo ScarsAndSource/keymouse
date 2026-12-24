@@ -1,0 +1,495 @@
+import math
+import threading
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QCoreApplication, QRect, Qt
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from keymouse import config, layout
+from keymouse import contracts as c
+from keymouse.halo import theme
+from keymouse.halo.keys import Orbs, fit
+from keymouse.halo.overlay import Halo, Scene
+from keymouse.tools import puppet
+
+SIZE = (1280, 720)
+FRAME = 1000 / 30
+
+
+@pytest.fixture(scope="module")
+def qt():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def cfg():
+    cfg = config.load(config.DEFAULTS)
+    return replace(cfg, halo=replace(cfg.halo, sound=False))
+
+
+class Rig:
+    """A halo on a clock we hold, painted into an image."""
+
+    def __init__(self, cfg, dpr=1.0):
+        self.now = 0.0
+
+        class Scaled(Halo):
+            def devicePixelRatioF(self):
+                return dpr
+
+        self.halo = Scaled(cfg, clock=lambda: self.now, stage=SIZE)
+        self.dpr = dpr
+        self.image = self.blank()
+
+    def blank(self) -> QImage:
+        image = QImage(*self.halo.screen_px, QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(self.dpr)
+        image.fill(0)
+        return image
+
+    def push(self, **frame):
+        self.halo.push(c.HudFrame(int(self.now), **frame))
+        self.deliver()
+
+    def cue(self, *cues):
+        for cue in cues:
+            self.halo.cue(cue)
+        self.deliver()
+
+    def deliver(self):
+        QCoreApplication.sendPostedEvents(self.halo)
+
+    def play(self, ms, **frame):
+        end = self.now + ms
+        while self.now < end:
+            self.push(**frame)
+            self.now += FRAME
+
+    def pixels(self) -> np.ndarray:
+        """Everything on screen right now, premultiplied, as (h, w, bgra)."""
+        image = self.blank()
+        p = QPainter(image)
+        self.halo.draw_now(p)
+        p.end()
+        return as_array(image)
+
+    def last_drawn(self) -> np.ndarray:
+        """The same for the scene as it was composed last."""
+        image = self.blank()
+        p = QPainter(image)
+        self.halo._scene.paint(p, QRect(0, 0, *self.halo.screen_px))
+        p.end()
+        return as_array(image)
+
+
+def as_array(image: QImage) -> np.ndarray:
+    return np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), -1, 4).astype(int)
+
+
+@pytest.fixture
+def rig(qt, cfg):
+    return Rig(cfg)
+
+
+def hand(pose=c.Pose.POINT, **k):
+    return puppet.hand(pose, **k).image
+
+
+def pointing(**k):
+    return {"mode": c.Mode.POINT, "hand": hand(), "pose": c.Pose.POINT, "cursor": (640, 300)} | k
+
+
+def typing(**k):
+    return {"mode": c.Mode.TYPE, "hand": hand(), "pose": c.Pose.POINT, "pen": (4.5, 1.0)} | k
+
+
+def ranked(*words):
+    return tuple(c.Candidate(w, -float(i)) for i, w in enumerate(words))
+
+
+def sweep(word, per_key=8):
+    keys = np.array([layout.KEYS[k] for k in word])
+    t = np.linspace(0, len(keys) - 1, per_key * (len(keys) - 1))
+    return np.column_stack([np.interp(t, np.arange(len(keys)), keys[:, k]) for k in (0, 1)])
+
+
+def resolved(word="hello", others=("help", "hell"), seq=1):
+    return c.WordResolved(seq, word, ranked(word, *others), sweep("helo"))
+
+
+ALL_CUES = [
+    resolved(),
+    c.KeyTapped("k", layout.KEYS["k"]),
+    c.KeyTapped(layout.DELETE, layout.SPECIALS[layout.DELETE]),
+    c.OrbHint(1, "help"),
+    c.WordSwapped(1, "help"),
+    c.OrbsCleared(),
+    c.WordDeleted("hello"),
+    c.WordDeleted(""),
+    c.Suggested("from thin air"),
+    c.Suggested(""),
+    c.SuggestionAccepted("from thin air"),
+    c.SpellCast("circle", sweep("qwedsa")),
+    c.SpellCast(None, sweep("qwedsa")),
+    c.SpellCast(None),
+    c.Clicked(300, 200, "left"),
+]
+
+
+# -- the window -------------------------------------------------------------
+
+
+def test_clicks_and_focus_pass_through(rig):
+    flags = rig.halo.windowFlags()
+    for flag in (
+        Qt.WindowType.WindowTransparentForInput,
+        Qt.WindowType.WindowDoesNotAcceptFocus,
+        Qt.WindowType.WindowStaysOnTopHint,
+        Qt.WindowType.FramelessWindowHint,
+        Qt.WindowType.Tool,
+    ):
+        assert flags & flag == flag
+    assert rig.halo.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert rig.halo.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+
+
+def test_covers_the_primary_screen(qt, cfg):
+    halo = Halo(cfg)
+    screen = qt.primaryScreen()
+    assert halo.geometry() == screen.geometry()
+    ratio = screen.devicePixelRatio()
+    size = screen.geometry().size()
+    assert halo.screen_px == (round(size.width() * ratio), round(size.height() * ratio))
+
+
+def test_a_new_resolution_moves_the_keyboard(rig):
+    before = rig.halo.board
+    rig.play(300, **typing())
+    rig.halo.resize(1600, 900)
+    rig.halo._lay_out()
+    assert rig.halo.screen_px == (1600, 900) and rig.halo.board != before
+    rig.play(900, **typing())  # and the show goes on
+    assert rig.pixels()[..., 3].any()
+
+
+# -- only paint when something moves ------------------------------------------
+
+
+class Counted(Halo):
+    paints = 0
+
+    def paintEvent(self, event):
+        self.paints += 1
+        super().paintEvent(event)
+
+
+@pytest.fixture
+def shown(qt, cfg):
+    halo = Counted(cfg)
+    halo.show()
+    QTest.qWait(30)
+    halo.paints = 0
+    yield halo
+    halo.close()
+
+
+def test_asleep_never_repaints(shown):
+    for _ in range(10):
+        shown.push(c.HudFrame(0, hand=hand(), pose=c.Pose.POINT))
+        shown.push(c.HudFrame(0))
+        for cue in ALL_CUES:
+            shown.cue(cue)
+        QTest.qWait(4)
+    assert shown.paints == 0 and not shown._timer.isActive()
+
+
+def test_awake_but_still_stops_painting(qt, rig):
+    rig.play(1500, **pointing())
+    scene = rig.halo._scene
+    rig.push(**pointing())
+    assert rig.halo._scene.changed(scene).isEmpty()
+    assert not rig.halo._moving(rig.now)
+
+
+def test_paints_come_back_and_stop_again(shown):
+    shown.push(c.HudFrame(0, **pointing()))
+    QTest.qWait(45)
+    assert shown.paints > 0 and shown._timer.isActive()
+
+
+def test_a_notice_shows_while_asleep_and_leaves(rig):
+    rig.cue(c.Notice("hold up an open palm"))
+    rig.now += 1000
+    assert rig.pixels()[..., 3].max() > 200
+    assert rig.halo._moving(rig.now)
+    rig.now += 5000
+    assert not rig.pixels().any()
+    assert not rig.halo._moving(rig.now)
+
+
+@pytest.mark.parametrize("dpr", [1.0, 1.25])
+def test_repainting_only_what_changed_leaves_no_ghosts(qt, cfg, dpr):
+    """Paint like Qt does, dirty box by dirty box, and end up with the same picture."""
+    rig = Rig(cfg, dpr)
+    kept = rig.blank()
+
+    def catch_up(before: Scene):
+        dirty = rig.halo._scene.changed(before).intersected(QRect(0, 0, *rig.halo.screen_px))
+        p = QPainter(kept)
+        p.save()
+        p.scale(1 / dpr, 1 / dpr)
+        p.setClipRect(dirty)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        p.fillRect(dirty, Qt.GlobalColor.transparent)
+        p.restore()
+        p.save()
+        p.scale(1 / dpr, 1 / dpr)
+        p.setClipRect(dirty)
+        p.scale(dpr, dpr)
+        rig.halo._scene.paint(p, dirty)
+        p.restore()
+        p.end()
+
+    stroke = sweep("helo")
+    steps = [pointing(hold=(c.Pose.SHAKA, i / 6)) for i in range(6)]
+    steps += [typing(pen=(4.5 + i / 9, 1.0)) for i in range(24)]
+    steps += [
+        typing(pen=tuple(stroke[i]), stroke=stroke[: i + 1], pinch=1.0, pinch_down=True)
+        for i in range(0, len(stroke), 2)
+    ]
+    steps += [typing()] * 10 + [{"mode": c.Mode.ASLEEP, "hand": hand(c.Pose.FIST)}] * 6
+    cues = {42: resolved(), 46: c.WordSwapped(1, "help"), 48: c.WordDeleted("help")}
+    for n, step in enumerate(steps):
+        before = rig.halo._scene
+        rig.push(**step)
+        if n in cues:
+            rig.cue(cues[n])
+        catch_up(before)
+        rig.now += FRAME / 2
+        before = rig.halo._scene
+        rig.halo._tick()
+        catch_up(before)
+        rig.now += FRAME / 2
+    assert np.abs(as_array(kept) - rig.last_drawn()).max() <= 1
+
+
+# -- light that stays clean -------------------------------------------------
+
+
+def test_colour_never_exceeds_alpha(rig):
+    rig.play(900, **typing())
+    rig.cue(resolved(), c.Suggested("from thin air"), c.SpellCast("z", sweep("qpzm")))
+    for _ in range(5):
+        rig.now += 60
+        seen = rig.pixels()
+        assert (seen[..., :3] <= seen[..., 3:]).all()
+
+
+def test_the_scrim_stays_under_its_limit(rig):
+    """Where there is no letter, no more than 45 % of the window behind is taken away."""
+    rig.play(1500, **typing(pen=(0.0, 3.0)))
+    rig.cue(resolved("i", ()), c.Suggested("a"))
+    rig.now += 5000
+    alpha = rig.pixels()[..., 3] / 255
+    board = rig.halo.board
+    empty = [(x, y) for y in np.arange(-2.4, -0.35, 0.05) for x in range(9)]
+    empty += [(x, y + 0.5) for y in range(3) for x in range(1, 9)]
+    seen = [alpha[round(y), round(x)] for x, y in map(board.to_screen, empty)]
+    assert 0.2 < max(seen) <= theme.SCRIM_MAX + 0.01
+
+
+def test_letters_are_legible_on_white_and_on_black(rig):
+    rig.play(1500, **typing(pen=(0.0, 3.0)))
+    seen = rig.pixels() / 255
+    x, y = map(round, rig.halo.board.to_screen(layout.KEYS["h"]))
+    here = np.s_[y - 14 : y + 14, x - 14 : x + 14]
+    for paper in (0.0, 1.0):
+        shade = (seen[..., :3] + paper * (1 - seen[..., 3:])).mean(axis=2)[here]
+        assert shade.max() - shade.min() > 0.4
+
+
+# -- motion -----------------------------------------------------------------
+
+
+def test_the_ring_catches_up_within_a_frame_and_never_overshoots():
+    follow = theme.Follow()
+    follow.aim((0, 0), 0)
+    follow.aim((300, 0), 100)
+    seen = [follow.at(100 + t)[0] for t in np.arange(0, 60, 2.0)]
+    assert seen[0] >= 150 and seen[8] > 270  # half at once, the rest by the next draw
+    assert all(b >= a for a, b in zip(seen, seen[1:], strict=False)) and seen[-1] <= 300
+    assert not follow.moving(200)
+
+
+def test_ring_sits_on_the_physical_cursor(qt, cfg):
+    rig = Rig(cfg, 1.25)
+    rig.play(600, **pointing(cursor=(500, 250)))
+    assert rig.halo._ring.at(rig.now) == pytest.approx((400, 200), abs=0.1)
+    rig.play(600, **typing(pen=(3.0, 1.0)))
+    assert rig.halo._ring.at(rig.now) == pytest.approx(rig.halo.board.to_screen((3, 1)), abs=0.1)
+
+
+def test_a_pinch_closes_the_fingers_and_leaves_the_palm(rig):
+    rig.play(900, **pointing())
+    before = rig.halo._ghost.palm(rig.now)
+    for pinch in (0.3, 0.6, 0.9, 1.0, 1.0, 1.0):
+        rig.push(**pointing(hand=hand(pinch=pinch), pinch=pinch, pinch_down=pinch == 1))
+        rig.now += FRAME
+    assert math.dist(before, rig.halo._ghost.palm(rig.now)) < 8
+
+
+def test_ghost_hand_has_the_configured_height_whatever_its_distance(rig, cfg):
+    for size in (0.12, 0.3):
+        rig.play(900, **pointing(hand=hand(c.Pose.PALM, size=size), pose=c.Pose.PALM))
+        joints = rig.halo._ghost._joints.at(rig.now)
+        assert np.ptp(joints[:, 1]) == pytest.approx(cfg.halo.hand_px, rel=0.2)
+
+
+def test_letters_can_turn_around_in_mid_air(rig):
+    rig.play(300, **typing())
+    keys = rig.halo._keys
+    out = keys._open.at(rig.now)
+    rig.push(**pointing())
+    assert keys._open.at(rig.now) == pytest.approx(out)
+    rig.play(1500, **pointing())
+    assert keys._open.at(rig.now) == 0
+
+
+# -- robustness ---------------------------------------------------------------
+
+
+def test_cues_before_the_first_frame(rig):
+    rig.cue(*ALL_CUES, c.Notice("ready"))
+    assert rig.pixels() is not None
+
+
+@pytest.mark.parametrize("cue", ALL_CUES, ids=lambda cue: type(cue).__name__)
+def test_every_cue_plays_out_and_ends(rig, cue):
+    rig.play(900, **typing())
+    rig.cue(resolved(), cue)
+    for _ in range(60):
+        rig.now += 40
+        rig.pixels()
+    assert not rig.halo._moving(rig.now)
+
+
+def test_rapid_mode_flips(rig):
+    modes = [c.Mode.ASLEEP, c.Mode.POINT, c.Mode.TYPE, c.Mode.ASLEEP, c.Mode.TYPE, c.Mode.POINT]
+    for i in range(60):
+        mode = modes[i % 6]
+        rig.push(mode=mode, hand=hand() if i % 4 else None, cursor=(10, 10), pen=(1, 1))
+        rig.cue(ALL_CUES[i % len(ALL_CUES)])
+        rig.now += 11
+        rig.pixels()
+    rig.play(4000, mode=c.Mode.ASLEEP)
+    assert not rig.pixels().any() and not rig.halo._moving(rig.now)
+
+
+def test_missing_and_broken_hands(rig):
+    broken = hand().copy()
+    broken[3] = math.nan
+    for bad in (None, broken, np.zeros((21, 3), np.float32)):
+        for frame in (pointing, typing):
+            rig.play(200, **frame(hand=bad))
+            assert np.isfinite([m[:4] for m in rig.halo._scene.marks]).all()
+    rig.push(**pointing(cursor=(math.nan, 1)))
+    rig.push(**typing(pen=None))
+    rig.push(**typing(stroke=np.zeros((1, 2)), pinch_down=True))
+    rig.push(**typing(stroke=np.zeros((9, 2)), pinch_down=True))
+    rig.cue(c.WordResolved(3, "a", ranked("a"), np.zeros((0, 2))))
+    rig.cue(c.WordResolved(4, "a", ranked("a"), np.full((5, 2), math.nan)))
+    rig.pixels()
+    assert np.isfinite([m[:4] for m in rig.halo._scene.marks]).all()
+
+
+def test_only_the_newest_frame_counts_and_cues_keep_their_order(rig):
+    def elsewhere():
+        for x in range(50):
+            rig.halo.push(c.HudFrame(0, **pointing(cursor=(float(x), 0.0))))
+        for text in ("a", "b", "c"):
+            rig.halo.cue(c.Suggested(text))
+
+    thread = threading.Thread(target=elsewhere)
+    thread.start()
+    thread.join()
+    rig.deliver()
+    assert rig.halo._ring.at(rig.now)[0] == 49
+    assert rig.halo._whisper._text == "c"
+
+
+def test_blink_hides_everything_for_a_while(rig):
+    rig.play(900, **typing())
+    rig.halo.blink(400)
+    rig.deliver()
+    assert not rig.pixels().any()
+    rig.now += 401
+    assert rig.pixels().any()
+
+
+# -- words ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("n", range(1, 6))
+def test_long_words_stay_in_their_slots(rig, n):
+    words = [
+        "internationalization",
+        "counterrevolutionaries",
+        "a" * 60,
+        "it's",
+        "incomprehensibilities",
+    ]
+    orbs = Orbs(rig.halo.board, 1.0, 1, words[:n], 0.0)
+    spans = sorted(
+        (x - w / 2, x + w / 2)
+        for i, (x, _) in enumerate(orbs._slots)
+        for w in [theme.text_width(*orbs._text(i, i == 0))]
+    )
+    assert all(b[0] - a[1] > 8 for a, b in zip(spans, spans[1:], strict=False))
+    assert spans[0][0] > 0 and spans[-1][1] < SIZE[0]
+
+
+def test_short_words_keep_their_size(qt):
+    assert fit("hello", theme.WORD, 40, 200) == ("hello", 40)
+
+
+def test_a_swap_trades_places_and_ignores_older_orbs(rig):
+    rig.play(900, **typing())
+    rig.cue(resolved(seq=7), c.WordSwapped(6, "help"), c.OrbHint(6, "help"))
+    assert rig.halo._orbs.words == ["hello", "help", "hell"]
+    rig.cue(c.WordSwapped(7, "hell"))
+    assert rig.halo._orbs.words == ["hell", "help", "hello"]
+
+
+def test_the_trail_lands_on_the_letters_of_the_word(rig):
+    rig.play(900, **typing())
+    rig.cue(resolved())
+    effect = rig.halo._passing[-1]
+    letters = rig.halo._orbs.outline(effect.N)
+    rig.now += effect.MS
+    scene = Scene(1.0)
+    effect.draw(scene, rig.now)
+    ends = np.array([(m.x + m.w / 2, m.y + m.h / 2) for m in scene.marks])
+    assert np.abs(ends - letters).max() <= 1
+
+
+def test_the_comet_waits_for_its_word_and_gives_way(rig):
+    stroke = sweep("helo")
+    rig.play(900, **typing())
+    rig.push(**typing(stroke=stroke, pinch_down=True, pen=tuple(stroke[-1])))
+    rig.push(**typing())
+    assert rig.halo._comet.moving(rig.now)  # let go, not yet understood: still there
+    rig.cue(resolved())
+    assert not rig.halo._comet.moving(rig.now)
+    rig.push(**typing(stroke=stroke[:3], pinch_down=True))
+    assert rig.halo._comet.moving(rig.now)  # and the next sweep is a new one
+
+
+def test_leaving_the_keyboard_takes_the_words_along(rig):
+    rig.play(900, **typing())
+    rig.cue(resolved(), c.Suggested("from thin air"))
+    rig.play(1500, **pointing())
+    assert rig.halo._orbs is None and rig.halo._whisper._seen.at(rig.now) == 0
