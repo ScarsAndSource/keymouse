@@ -1,0 +1,119 @@
+import math
+
+import numpy as np
+import pytest
+
+from keymouse import config
+from keymouse.contracts import HandFrame
+from keymouse.eyes.landmarker import Look
+from keymouse.tools import latency
+from keymouse.tools.latency import draw_hand, main, measure, summarize
+
+HAND = HandFrame(0, np.full((21, 3), 0.5, np.float32), np.zeros((21, 3), np.float32))
+
+
+def run(n, step_ms=33.0, latency_ms=20.0, hand=HAND):
+    return [Look(int(i * step_ms), hand, latency_ms) for i in range(n)]
+
+
+def test_a_healthy_run_passes():
+    report = summarize(run(300), 30)
+    assert report.verdict == "PASS"
+    assert report.fps == pytest.approx(30.3, abs=0.2)
+    assert (report.p50_ms, report.p95_ms, report.hand_share) == (20, 20, 1)
+    assert "PASS" in str(report) and "light" not in str(report)
+
+
+def test_half_the_rate_fails_and_blames_the_light():
+    report = summarize(run(200, step_ms=66), 30)
+    assert report.verdict == "FAIL"
+    assert "light" in str(report)
+
+
+def test_slow_tail_fails():
+    looks = run(300)
+    looks[100:130] = [Look(k.t_ms, k.hand, 45.0) for k in looks[100:130]]
+    report = summarize(looks, 30)
+    assert report.p50_ms == 20
+    assert report.p95_ms > 30
+    assert report.verdict == "FAIL"
+
+
+def test_stalls_cost_frame_rate_not_latency():
+    looks = run(150) + [Look(150 * 33 + 250 * i, None, math.nan) for i in range(20)]
+    looks += [Look(k.t_ms + 10_000, k.hand, k.latency_ms) for k in run(150)]
+    report = summarize(looks, 30)
+    assert report.fps < 21
+    assert report.p95_ms == 20
+    assert report.hand_share == 1
+
+
+def test_latency_is_judged_on_frames_with_a_hand():
+    looks = run(300)
+    looks[50:140] = [Look(k.t_ms, None, 2.0) for k in looks[50:140]]
+    assert summarize(looks, 30).p50_ms == 20
+
+
+def test_without_a_hand_there_is_no_verdict():
+    assert summarize(run(300, hand=None), 30).verdict == "NO HAND"
+
+
+@pytest.mark.parametrize("looks", [[], run(5), [Look(i * 250, None, math.nan) for i in range(40)]])
+def test_too_little_to_judge(looks):
+    assert summarize(looks, 30) is None
+
+
+def test_measure_starts_at_the_first_frame_and_ends_on_time():
+    waiting = [Look(250 * i, None, math.nan) for i in range(8)]
+    looks = waiting + [Look(k.t_ms + 2000, k.hand, k.latency_ms) for k in run(1000)]
+    seen = measure(iter(looks), 5)
+    assert seen[0].t_ms == 2000
+    assert seen[-1].t_ms == pytest.approx(2000 + 5000 + latency.WARMUP_MS, abs=33)
+
+
+def test_measure_gives_up_without_a_camera_and_obeys_the_window():
+    never = (Look(250 * i, None, math.nan) for i in range(10**6))
+    assert measure(never, 5) == []
+    assert len(measure(iter(run(100)), 5, on_look=lambda look: look.t_ms < 330)) == 11
+
+
+def test_drawing_survives_points_outside_the_picture():
+    canvas = np.zeros((48, 64, 3), np.uint8)
+    points = np.random.default_rng(0).uniform(-0.5, 1.5, (21, 3)).astype(np.float32)
+    draw_hand(canvas, points)
+    assert canvas.any()
+
+
+def test_main_end_to_end_without_a_camera_or_a_screen(monkeypatch, capsys, tmp_path):
+    closed, shown = [], []
+
+    class FakeCamera:
+        def __init__(self, cfg):
+            assert cfg.idle_stride == 1
+
+        def latest(self, timeout_s):
+            return np.full((48, 64, 3), 40, np.uint8), 0
+
+        def close(self):
+            closed.append(True)
+
+    def fake_watch(camera, cfg, asleep, stop):
+        for look in run(300):
+            camera.latest(0.25)
+            yield look
+
+    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(latency, "Camera", FakeCamera)
+    monkeypatch.setattr(latency, "watch", fake_watch)
+    monkeypatch.setattr(latency, "show", lambda title, canvas: shown.append(canvas) or True)
+    monkeypatch.setattr(latency.cv2, "destroyAllWindows", lambda: None)
+
+    assert main(["--seconds", "5"]) == 0
+    assert "PASS" in capsys.readouterr().out
+    assert not shown
+    assert main(["--seconds", "2", "--window"]) == 0
+    assert (shown[0][0, 0] == 0).all()  # black: no camera picture unless asked for
+    assert main(["--seconds", "2", "--video"]) == 0
+    assert (shown[-1][0, 0] == 40).all()
+    assert closed == [True] * 3
+    assert list(tmp_path.iterdir()) == []

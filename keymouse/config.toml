@@ -1,0 +1,77 @@
+# Every threshold lives here. Calibration writes your personal overrides to
+# ~/.keymouse/config.toml, which wins over this file key by key.
+
+[camera]
+index = 0
+width = 640
+height = 480
+fps = 30
+idle_stride = 3          # asleep or no hand: look at every third frame
+
+[reach]                  # part of the frame that maps to the screen
+x = [0.2, 0.8]
+y = [0.2, 0.7]
+
+[pointer]
+min_cutoff = 1.0         # lower: steadier at rest
+beta = 0.007             # higher: less lag on fast moves
+rewind_ms = 120          # click where you were this long ago
+history_ms = 200
+drag_px = 24             # move this far while pinched and it becomes a drag
+clutch_px = 240          # after a clutch, this much travel re-aligns hand and cursor
+
+[pinch]
+close = 0.25
+release = 0.40
+frames = 2
+
+[scroll]
+notches_per_screen = 24  # moving two fingers across the whole reach box
+dead_px = 6
+
+[hold_ms]
+wake = 600
+sleep = 600
+keyboard = 400
+accept = 300
+lost = 3000              # no hand this long: asleep
+
+[scribe]
+points = 32
+sigma_loc = 0.25         # how far, in key widths, a sweep strays from its word on average
+sigma_shape = 0.15       # the same for its shape, whatever its place and size
+sigma_ends = 0.45        # the same for its first and last point, where people aim best
+freq_weight = 0.8        # how much a common word is preferred
+prune = 1.5              # key widths around the first and last letter
+vocabulary = 50000
+tap = 0.6                # staying within this many key widths of the start is a tap
+my_words = ["yk", "js", "maruti", "fastapi", "keymouse"]
+
+[oracle]
+enabled = true
+model = "openai/gpt-oss-20b"
+fallback_model = "gemini-3.5-flash-lite"
+margin = 2.0             # ask only when the top two scores are this close (about a third of words)
+timeout_s = 1.2
+idle_ms = 800
+daily_cap = 300
+context_chars = 200
+
+[halo]
+fps = 60
+keyboard_scale = 0.62    # of the screen width
+hand_px = 230            # height of the ghost hand, logical pixels
+sound = true
+volume = 0.25
+
+[spells]                 # name = key chord; draw it starting on the star
+circle = "win+print_screen"
+z = "ctrl+z"
+tick = "ctrl+s"
+
+[spell_match]
+max_gap = 0.16           # mean shape distance above this matches nothing
+
+[safety]
+kill_switch = "ctrl+alt+q"
+password_poll_ms = 150

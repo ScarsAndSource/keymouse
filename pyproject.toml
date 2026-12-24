@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "keymouse"
+version = "1.0.0"
+description = "One hand and a webcam become a mouse and a keyboard made of light."
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "mediapipe==1.5.0",
+    "numpy>=2.0,<3",
+    "PySide6-Essentials==6.12.1",
+    "wordfreq==3.1.1",
+    "groq==1.7.0",
+    "google-genai==3.12.0",
+    "keyring==25.7.0",
+    "comtypes==1.5.1",
+]
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.17"]
+
+[project.scripts]
+keymouse = "keymouse.app:main"
+
+[tool.setuptools.packages.find]
+include = ["keymouse*"]
+
+[tool.setuptools.package-data]
+keymouse = ["config.toml", "models/*.task", "halo/fonts/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
