@@ -23,6 +23,7 @@ class Mode(Enum):
 class Pose(Enum):
     OTHER = auto()
     POINT = auto()
+    THREE = auto()
     TWO = auto()
     PALM = auto()
     FIST = auto()
@@ -62,24 +63,12 @@ class MoveTo:
 
 
 @dataclass(frozen=True, slots=True)
-class Press:
-    """Button goes down at (x, y). Always followed by Release or ReleaseAll."""
+class Click:
+    """Fingers joined and let go without moving: two for left, three for right. Down and up."""
 
-    button: str  # "left" | "right"
     x: float
     y: float
-
-
-@dataclass(frozen=True, slots=True)
-class Release:
-    button: str
-    x: float
-    y: float
-
-
-@dataclass(frozen=True, slots=True)
-class ReleaseAll:
-    """Hand lost, fist, or kill switch. Let go of everything, now."""
+    button: str = "left"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,12 +80,31 @@ class Scroll:
 class ModeChanged:
     old: Mode
     new: Mode
-    reason: str  # "palm" | "fist" | "shaka" | "lost" | "kill" | "remote"
+    reason: (
+        str  # "palm" | "fist" | "shaka" | "swipe" | "voice" | "box" | "lost" | "kill" | "remote"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class KeyTap:
+    """The index finger tapped a key. One tap, one of these."""
+
+    key: str  # a name from layout.PAD
+
+
+@dataclass(frozen=True, slots=True)
+class FindBox:
+    """Thumbs up: find the text box nearest to the cursor and type there."""
+
+    near: tuple[float, float] | None  # physical pixels, None before the cursor ever moved
+
+
+# Parked until writing in the air comes back: only typist, scribe and oracle know these three.
 
 
 @dataclass(frozen=True, slots=True)
 class StrokeDone:
-    """Index pinch released over the keyboard. A tap is just a very short stroke."""
+    """A sweep over the keyboard has ended. A tap is just a very short stroke."""
 
     stroke: Stroke
 
@@ -111,9 +119,7 @@ class Accept:
     """Thumbs up: take the suggestion."""
 
 
-Event = (
-    MoveTo | Press | Release | ReleaseAll | Scroll | ModeChanged | StrokeDone | DeleteWord | Accept
-)
+Event = MoveTo | Click | Scroll | ModeChanged | KeyTap | FindBox
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,10 +132,10 @@ class HudFrame:
     hand: np.ndarray | None = None  # (21, 3) image points, None when no hand
     cursor: tuple[float, float] | None = None  # physical pixels
     pen: tuple[float, float] | None = None  # key widths, TYPE mode only
-    pinch: float = 0.0  # 0 open .. 1 closed, index pinch
-    pinch_down: bool = False
-    pinch2: float = 0.0  # same for the middle pinch
-    pinch2_down: bool = False
+    key: str | None = None  # the key a tap would type now
+    squeeze: float = 0.0  # 0..1: how far two fingers have joined, or a tap has gone down
+    down: bool = False  # joined, or in the middle of a tap
+    scrolling: bool = False
     hold: tuple[Pose, float] | None = None  # a held pose charging up, 0..1
     stroke: np.ndarray | None = None  # (n, 2) key widths, the sweep so far
     parked: bool = False  # clutch: index curled, cursor deliberately still
@@ -151,7 +157,7 @@ class WordResolved:
 
 @dataclass(frozen=True, slots=True)
 class KeyTapped:
-    key: str  # a letter or one of layout.SPECIALS
+    key: str  # a name from layout.PAD
     at: tuple[float, float]
 
 
@@ -203,6 +209,21 @@ class Clicked:
 
 
 @dataclass(frozen=True, slots=True)
+class Shifted:
+    on: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BoxFound:
+    """A text box was selected. Physical pixels."""
+
+    left: float
+    top: float
+    width: float
+    height: float
+
+
+@dataclass(frozen=True, slots=True)
 class Notice:
     """A short, quiet line of text: "private field", "daily cap reached"."""
 
@@ -220,6 +241,8 @@ Cue = (
     | SuggestionAccepted
     | SpellCast
     | Clicked
+    | Shifted
+    | BoxFound
     | Notice
 )
 

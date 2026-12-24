@@ -32,7 +32,7 @@ def show():
 
 def test_the_show_types_and_sends_the_message(show):
     _, chat = show
-    assert chat.sent == ["hello from thin air"]
+    assert chat.sent == ["hello"]
 
 
 def test_the_show_begins_and_ends_with_a_plain_desktop(show):

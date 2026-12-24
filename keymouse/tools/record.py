@@ -1,12 +1,12 @@
 """Record real sweeps to measure and tune the word decoder with.
 
     python -m keymouse.tools.record --mouse [--count 50]     drag over the letters
-    python -m keymouse.tools.record --air                    pinch and sweep in front of the webcam
     python -m keymouse.tools.record --mouse --spell circle   teach a spell your way of drawing it
 
-Draw the word at the top. Backspace, a right click or a middle pinch takes the last one back.
-Everything lands in ~/.keymouse/recordings, for score.py to read. The webcam picture is not saved,
-and the real mouse is never touched.
+Sweeping is parked: the app itself types key by key for now. This keeps the decoder measurable.
+
+Draw the word at the top. Backspace or a right click takes the last one back. Everything lands in
+~/.keymouse/recordings, for score.py to read.
 """
 
 import argparse
@@ -14,21 +14,17 @@ import json
 import math
 import random
 import sys
-import threading
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 from keymouse import config
-from keymouse.config import Config
-from keymouse.contracts import DeleteWord, HudFrame, Mode, StrokeDone
 from keymouse.layout import KEYS, SPECIALS, STAR, Board, key_at
-from keymouse.reflex.machine import Reflex
 from keymouse.scribe.decoder import Scribe, letters_of, write_whole
 from keymouse.scribe.spells import Spellbook
 
@@ -104,36 +100,17 @@ def recorded(folder: Path) -> int:
     return sum(len(f.read_text("utf-8").splitlines()) for f in folder.glob("*.jsonl"))
 
 
-def air_frames(looks: Iterable, cfg: Config, screen: tuple[int, int]) -> Iterator[tuple]:
-    """(events, HudFrame) per camera frame, from a reflex that never leaves the keyboard."""
-    reflex = Reflex(cfg, screen)
-    for look in looks:
-        # Straight to typing, and back to it after a fist or a lost hand.
-        reflex.mode = Mode.TYPE
-        yield reflex.update(look.t_ms, look.hand)
-
-
 class Recorder(QWidget):
     """The keyboard, a word to draw, and the light you draw it with."""
 
-    seen = Signal(object)  # HudFrame, from the camera thread
-    swept = Signal(object)  # points in key widths
-    regretted = Signal()
-    failed = Signal(str)
-
-    def __init__(self, session: Session | None, spell: tuple[Spellbook, str] | None, air: bool):
+    def __init__(self, session: Session | None, spell: tuple[Spellbook, str] | None):
         super().__init__()
-        self.session, self.spell, self.air = session, spell, air
+        self.session, self.spell = session, spell
         self.note = ""
         self.trail: list[tuple[float, float]] = []
-        self.pen: tuple[float, float] | None = None
         self.setWindowTitle("KEYMOUSE recorder")
         self.setStyleSheet("background: #05060A")
         self.resize(1000, 620)
-        self.seen.connect(self._on_seen)
-        self.swept.connect(self.finish)
-        self.regretted.connect(self.undo)
-        self.failed.connect(self._on_failed)
 
     @property
     def board(self) -> Board:
@@ -173,20 +150,18 @@ class Recorder(QWidget):
     # -- the mouse ---------------------------------------------------------
 
     def mousePressEvent(self, event):
-        if self.air:
-            return
         if event.button() == Qt.MouseButton.RightButton:
             self.undo()
         elif event.button() == Qt.MouseButton.LeftButton:
             self.trail = [self._keys(event)]
 
     def mouseMoveEvent(self, event):
-        if self.trail and not self.air:
+        if self.trail:
             self.trail.append(self._keys(event))
             self.update()
 
     def mouseReleaseEvent(self, event):
-        if self.trail and not self.air and event.button() == Qt.MouseButton.LeftButton:
+        if self.trail and event.button() == Qt.MouseButton.LeftButton:
             self.finish(np.array(self.trail))
 
     def keyPressEvent(self, event):
@@ -197,17 +172,6 @@ class Recorder(QWidget):
 
     def _keys(self, event) -> tuple[float, float]:
         return self.board.to_keys((event.position().x(), event.position().y()))
-
-    # -- the hand ----------------------------------------------------------
-
-    def _on_seen(self, frame: HudFrame) -> None:
-        self.pen = frame.pen
-        self.trail = [] if frame.stroke is None else [tuple(p) for p in frame.stroke]
-        self.update()
-
-    def _on_failed(self, why: str) -> None:
-        self.note = why
-        self.update()
 
     # -- paint -------------------------------------------------------------
 
@@ -245,10 +209,6 @@ class Recorder(QWidget):
         if len(self.trail) > 1:
             p.setPen(QPen(FROST, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawPolyline([QPointF(*board.to_screen(q)) for q in self.trail])
-        if self.pen:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(FROST)
-            p.drawEllipse(QPointF(*board.to_screen(self.pen)), 6, 6)
 
     def _headline(self) -> str:
         if self.spell:
@@ -261,32 +221,9 @@ class Recorder(QWidget):
         return f"{len(self.session.rows)} of {len(self.session.words)}    Backspace: take back"
 
 
-def follow_hand(recorder: Recorder, cfg: Config, screen: tuple[int, int], stop: threading.Event):
-    """The camera thread: hand in, signals out."""
-    from keymouse.eyes.camera import Camera
-    from keymouse.eyes.landmarker import watch
-
-    camera = Camera(cfg.camera)
-    try:
-        for events, frame in air_frames(watch(camera, cfg, lambda: False, stop), cfg, screen):
-            recorder.seen.emit(frame)
-            for event in events:
-                if isinstance(event, StrokeDone):
-                    recorder.swept.emit(event.stroke.points)
-                elif isinstance(event, DeleteWord):
-                    recorder.regretted.emit()
-    except Exception as e:  # shown in the window: a silent dead camera looks like a frozen one
-        recorder.failed.emit(f"the camera stopped: {e}")
-        raise
-    finally:
-        camera.close()
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Record sweeps for the word decoder.")
-    how = parser.add_mutually_exclusive_group(required=True)
-    how.add_argument("--mouse", action="store_true", help="draw with the mouse")
-    how.add_argument("--air", action="store_true", help="draw in the air")
+    parser.add_argument("--mouse", action="store_true", help="draw with the mouse (the only way)")
     parser.add_argument("--count", type=int, default=50, help="how many words")
     parser.add_argument("--spell", metavar="NAME", help="record this spell instead of words")
     args = parser.parse_args(argv)
@@ -298,30 +235,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.spell:
         spell = Spellbook(cfg), args.spell
     else:
-        source = "air" if args.air else "mouse"
         scribe = Scribe(cfg.scribe, config.HOME / "cache")
         folder = config.HOME / "recordings"
         words, start = prompts(scribe), recorded(folder)
         todo = [words[(start + i) % len(words)] for i in range(max(1, args.count))]
-        name = f"{source}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
-        session = Session(todo, source, scribe, folder / name)
+        name = f"mouse-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+        session = Session(todo, "mouse", scribe, folder / name)
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    recorder = Recorder(session, spell, args.air)
+    recorder = Recorder(session, spell)
     recorder.show()
-    stop = threading.Event()
-    camera_thread = None
-    if args.air:
-        size, dpr = app.primaryScreen().size(), app.primaryScreen().devicePixelRatio()
-        screen = round(size.width() * dpr), round(size.height() * dpr)
-        camera_thread = threading.Thread(
-            target=follow_hand, args=(recorder, cfg, screen, stop), name="air", daemon=True
-        )
-        camera_thread.start()
     app.exec()
-    stop.set()
-    if camera_thread:
-        camera_thread.join(5)
     if session and session.rows:
         print(f"{len(session.rows)} sweeps saved to {session.path}")
         print("Score them with: python -m keymouse.tools.score")

@@ -28,23 +28,32 @@ class Reach:
 class Pointer:
     min_cutoff: float
     beta: float
+    steady_px: float
     rewind_ms: int
-    history_ms: int
-    drag_px: float
     clutch_px: float
 
 
 @dataclass(frozen=True, slots=True)
-class Pinch:
+class TapCfg:
+    press: float
+    rebound: float
+    max_ms: int
+    gap_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class Join:
     close: float
     release: float
     frames: int
+    move: float
+    click_ms: int
 
 
 @dataclass(frozen=True, slots=True)
 class ScrollCfg:
-    notches_per_screen: float
-    dead_px: float
+    notches_per_palm: float
+    natural: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,8 +61,21 @@ class HoldMs:
     wake: int
     sleep: int
     keyboard: int
-    accept: int
+    find: int
     lost: int
+
+
+@dataclass(frozen=True, slots=True)
+class SwipeCfg:
+    travel: float
+    max_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class VoiceCfg:
+    enabled: bool
+    show: tuple[str, ...]
+    hide: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,9 +128,12 @@ class Config:
     camera: Camera
     reach: Reach
     pointer: Pointer
-    pinch: Pinch
+    tap: TapCfg
+    join: Join
     scroll: ScrollCfg
     hold_ms: HoldMs
+    swipe: SwipeCfg
+    voice: VoiceCfg
     scribe: ScribeCfg
     oracle: OracleCfg
     halo: HaloCfg
@@ -160,8 +185,10 @@ def from_dict(raw: dict) -> Config:
             **{k: _coerce(f"{f.name}.{k}", known[k], v) for k, v in values.items()}
         )
     cfg = Config(**parts)
-    if not 0 < cfg.pinch.close < cfg.pinch.release:
-        raise ValueError("config: pinch.close must be below pinch.release")
+    if not 0 < cfg.join.close < cfg.join.release:
+        raise ValueError("config: join.close must be below join.release")
+    if not (cfg.tap.press > 0 and 0 < cfg.tap.rebound < 1):
+        raise ValueError("config: tap.press must be positive and tap.rebound between 0 and 1")
     for axis in (cfg.reach.x, cfg.reach.y):
         if not 0 <= axis[0] < axis[1] <= 1:
             raise ValueError("config: reach must be two rising numbers between 0 and 1")

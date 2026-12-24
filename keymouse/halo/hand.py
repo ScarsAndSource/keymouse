@@ -9,7 +9,7 @@ from keymouse.contracts import Pose
 from keymouse.halo import theme
 from keymouse.halo.theme import AURUM, EMBER, FROST, Follow, Ramp, clamp, smooth
 
-THUMB, INDEX = 4, 8
+INDEX, MIDDLE = 8, 12
 TIPS = (4, 8, 12, 16, 20)
 PALM = [0, 5, 9, 13, 17]
 BONES = np.array(
@@ -40,7 +40,7 @@ class Ghost:
     def __init__(self, height_px: float, aspect: float, dpr: float):
         self._height, self._aspect, self.dpr = height_px, aspect, dpr
         self._scale: float | None = None  # screen pixels per image height
-        self._hold = np.zeros(2)  # from the point between thumb and index to the palm
+        self._hold = np.zeros(2)  # from the tip of the index finger to the palm
         self._joints = Follow()  # relative to the palm
         self._palm = Follow()
         self._seen = Ramp()
@@ -51,24 +51,23 @@ class Ghost:
         """Where letters come from and go back to."""
         return None if self._palm.goal is None else self._palm.at(now)
 
-    def see(self, hand: np.ndarray, at, pinch: float, now: float, glide_ms: float) -> None:
-        """Place the hand so that thumb and index reach for `at`.
+    def see(self, hand: np.ndarray, at, squeeze: float, now: float, glide_ms: float) -> None:
+        """Place the hand so that the tip of the index finger is at `at`.
 
-        Closing a pinch moves the fingers, not the palm. So the palm keeps the distance it had
-        with the fingers open, instead of being pulled up as the tips come together. In a long
-        sweep it drifts, too slowly to notice, until the tips meet in the ring.
+        Joining two fingers or tapping moves the fingers, not the palm. So the palm keeps the
+        distance it had before, and you see the finger dip.
         """
         flat = hand[:, :2] * (self._aspect, 1.0)
         # Knuckle width stands in when the palm is tilted away from the camera.
         reach = max(math.dist(flat[0], flat[9]), 1.2 * math.dist(flat[5], flat[17]), 1e-3)
         fit = self._height * PALM_SHARE / reach
         palm = flat[PALM].mean(axis=0)
-        hold = palm - (flat[THUMB] + flat[INDEX]) / 2
+        hold = palm - flat[INDEX]
         if self._scale is None or self._seen.at(now) == 0:
             self._scale, self._hold = fit, hold * fit
             self._joints, self._palm = Follow(), Follow()
         self._scale += (fit - self._scale) * 0.12
-        follow = 0.03 + 0.25 * (1 - clamp(pinch)) ** 4
+        follow = 0.03 + 0.25 * (1 - clamp(squeeze)) ** 4
         self._hold = self._hold + (hold * self._scale - self._hold) * follow
         self._joints.aim((flat - palm) * self._scale, now)
         self._palm.aim(np.asarray(at) + self._hold, now, glide_ms)
@@ -111,7 +110,7 @@ class Ghost:
         pts = home + palm
         self._draw_bones(scene, pts, seen * clamp(gather * 3 - 2 if not self._folding else gather))
         for i, (x, y) in enumerate(pts):
-            core = 2.5 if i in (THUMB, INDEX) else 2.0 if i in TIPS else 1.4
+            core = 3.0 if i == INDEX else 2.0 if i in TIPS else 1.4
             scene.sprite(theme.star(FROST, core, self.dpr), x, y, seen * float(lit[i]))
         if self._folding:
             flash = math.sin(math.pi * clamp(1 - gather)) ** 2 * clamp(2.2 - gather * 2.2)
@@ -134,7 +133,7 @@ TURN = 5760  # Qt counts sixteenths of a degree
 
 
 class Ring:
-    """Two arcs that turn and close like an iris as thumb and finger meet, then snap shut."""
+    """Two arcs that turn and close like an iris as two fingers meet or one taps, then snap shut."""
 
     OPEN, SHUT = 17.0, 7.5
     SNAP_MS = 190.0
@@ -142,7 +141,7 @@ class Ring:
     def __init__(self, dpr: float):
         self.dpr = dpr
         self._at = Follow()
-        self._pinch = Follow()
+        self._closed = Follow()
         self._seen = Ramp()
         self._down = Ramp()
         self._hold = Follow()
@@ -161,11 +160,11 @@ class Ring:
     def show(self, strength: float, now: float) -> None:
         self._seen.to(strength, 160, now)
 
-    def squeeze(self, pinch: float, down: bool, ink: QColor, now: float) -> None:
+    def squeeze(self, closed: float, down: bool, ink: QColor, now: float) -> None:
         if down and not self._down.goal:
             self._snap_t0 = now
         self._down.to(float(down), 70, now)
-        self._pinch.aim([clamp(pinch)], now)
+        self._closed.aim([clamp(closed)], now)
         self._ink = ink
 
     def charge(self, hold: tuple[Pose, float] | None, now: float) -> None:
@@ -175,14 +174,14 @@ class Ring:
         self._hold.aim([clamp(hold[1]) if hold else 0.0], now, 0 if hold else 60)
 
     def moving(self, now: float) -> bool:
-        parts = (self._at, self._pinch, self._seen, self._down, self._hold)
+        parts = (self._at, self._closed, self._seen, self._down, self._hold)
         return any(p.moving(now) for p in parts) or now - self._snap_t0 < self.SNAP_MS
 
     def draw(self, scene, now: float, hold_at=None) -> None:
         """hold_at: where to charge when there is no ring yet, i.e. asleep."""
         hold = float(self._hold.at(now)[0]) if self._hold.goal is not None else 0.0
         seen = self._seen.at(now)
-        if seen > 0 and self._at.goal is not None and self._pinch.goal is not None:
+        if seen > 0 and self._at.goal is not None and self._closed.goal is not None:
             self._draw_iris(scene, *self._at.at(now), seen, now)
             hold_at = self._at.at(now)
         if hold > 0.02 and hold_at is not None:
@@ -193,9 +192,9 @@ class Ring:
             scene.sprite(theme.star(ink, 2.0, self.dpr), x, y, clamp(hold * 6))
 
     def _draw_iris(self, scene, x: float, y: float, seen: float, now: float) -> None:
-        pinch, down = float(self._pinch.at(now)[0]), self._down.at(now)
+        closed, down = float(self._closed.at(now)[0]), self._down.at(now)
         snap = clamp((now - self._snap_t0) / self.SNAP_MS)
-        shut = max(pinch * 0.86, down)
+        shut = max(closed * 0.86, down)
         radius = self.OPEN + (self.SHUT - self.OPEN) * shut
         radius -= 2.0 * math.sin(snap * math.pi) * (1 - snap)  # bites a little too far, then rests
         gap = int(1100 * (1 - shut))
@@ -209,6 +208,21 @@ class Ring:
             scene.sprite(theme.glow(self._ink, 30, self.dpr), x, y, flash * 0.8, add=True)
 
 
+class Outline:
+    """The text box that was found, traced once so that you see where your words will go."""
+
+    MS = 900.0
+
+    def __init__(self, left: float, top: float, right: float, bottom: float, now: float):
+        self._ends = [(left, top, right, top), (right, top, right, bottom),
+                      (right, bottom, left, bottom), (left, bottom, left, top)]  # fmt: skip
+        self._t0, self.end = now, now + self.MS
+
+    def draw(self, scene, now: float) -> None:
+        u = (now - self._t0) / self.MS
+        scene.lines(self._ends, AURUM, 2.0, clamp(u * 8) * (1 - float(smooth(u))))
+
+
 class Pulse:
     """One quiet circle leaving the place you clicked."""
 
@@ -220,5 +234,7 @@ class Pulse:
 
     def draw(self, scene, now: float) -> None:
         u = (now - self._t0) / self.MS
+        if u < 0:  # the second ring of a right click is still to come
+            return
         x, y = self._at
         scene.arcs(x, y, 8 + 20 * theme.ease_out(u), [(0, TURN)], FROST, 1.6 - u, (1 - u) ** 1.5)

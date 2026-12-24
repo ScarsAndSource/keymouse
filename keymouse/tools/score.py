@@ -5,8 +5,8 @@
 
 Without files it reads everything record.py saved. --tune fits the [scribe] numbers to your first
 150 sweeps and judges them on words it has not seen. --simulate needs no recordings: it draws the
-sweeps itself, once straight onto the keys and once through a puppet hand and the real reflex.
-Simulated numbers compare decoders. They do not pass the gate: only your hand does.
+sweeps itself, straight onto the keys. Simulated numbers compare decoders. They do not pass the
+gate: only your hand does.
 """
 
 import argparse
@@ -21,12 +21,9 @@ from pathlib import Path
 import numpy as np
 
 from keymouse import config
-from keymouse.config import Config, ScribeCfg
-from keymouse.contracts import Mode, StrokeDone
-from keymouse.layout import KEYS, REACH
-from keymouse.reflex.machine import Reflex
+from keymouse.config import ScribeCfg
+from keymouse.layout import KEYS
 from keymouse.scribe.decoder import Near, Scribe, letters_of
-from keymouse.tools import puppet
 
 GATES = {"mouse": 0.90, "air": 0.80}  # share of words in the top three
 TUNE_ON = 150
@@ -176,37 +173,7 @@ def drawn(word: str, miss: float, rng: np.random.Generator) -> np.ndarray:
     return seen + rng.normal(0, 0.05, seen.shape)
 
 
-def swept(cfg: Config, word: str, miss: float, rng: np.random.Generator) -> np.ndarray:
-    """The same sweep through a puppet hand and the real reflex: pinch, filters and all."""
-    aims = aimed(word, miss, rng)
-    frames = int(rng.integers(5, 11))  # per letter
-    steady = rng.uniform()  # from human easing (0) to a constant speed (1)
-    pace = steady * np.arange(1, frames + 1) / frames + (1 - steady) * _glide(frames)
-    path = [aims[0]] * int(rng.integers(4, 8))
-    for a, b in zip(aims[:-1], aims[1:], strict=True):
-        path += list(a + (b - a) * pace[:, None])
-    path += [aims[-1]] * int(rng.integers(3, 8))
-    shown = [(aims[0], 0.0)] * 8 + [(p, 1.0) for p in path] + [(aims[-1], 0.0)] * 5
-
-    (x0, x1), (y0, y1) = cfg.reach.x, cfg.reach.y
-    left, top, right, bottom = REACH
-    reflex = Reflex(cfg, (1600, 900))
-    reflex.mode = Mode.TYPE
-    for i, ((x, y), pinch) in enumerate(shown):
-        at = (
-            x0 + (x - left) / (right - left) * (x1 - x0),
-            y0 + (y - top) / (bottom - top) * (y1 - y0),
-        )
-        seed = int(rng.integers(1 << 31))
-        t_ms = i * 33
-        hand = puppet.hand(at=at, pinch=pinch, t_ms=t_ms, jitter=0.02, seed=seed)
-        for event in reflex.update(t_ms, hand)[0]:
-            if isinstance(event, StrokeDone):
-                return event.stroke.points
-    return np.zeros((0, 2))
-
-
-def simulate(cfg: Config, scribe: Scribe, seed: int = 1) -> dict[str, list[Sweep]]:
+def simulate(scribe: Scribe, seed: int = 1) -> dict[str, list[Sweep]]:
     rng = np.random.default_rng(seed)
     owner = COMMON.split() * 8
     often = np.exp(scribe.logf)
@@ -217,10 +184,6 @@ def simulate(cfg: Config, scribe: Scribe, seed: int = 1) -> dict[str, list[Sweep
             sets[f"drawn, {name}, keys missed by {miss}"] = [
                 Sweep(w, drawn(w, miss, rng), "simulated") for w in words
             ]
-    for miss in (0.25, 0.5):
-        sets[f"through the reflex, the vocabulary, keys missed by {miss}"] = [
-            Sweep(w, swept(cfg, w, miss, rng), "simulated") for w in sample[:300]
-        ]
     return sets
 
 
@@ -274,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cache = config.HOME / "cache"
     scribe = Scribe(cfg.scribe, cache)
     if args.simulate:
-        sets = simulate(cfg, scribe)
+        sets = simulate(scribe)
     else:
         sweeps = load(args.files or sorted((config.HOME / "recordings").glob("*.jsonl")))
         if not sweeps:

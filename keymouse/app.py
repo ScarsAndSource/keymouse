@@ -1,15 +1,16 @@
 """Wiring. Which thread runs what, and who is allowed to stop everything.
 
 camera thread   overwrites one slot with the newest frame
-vision thread   eyes -> reflex -> touch, one straight line, no queue
-typist thread   sweeps -> words -> text, and the oracle's advice
-oracle thread   the network, never waited for
+vision thread   eyes -> reflex -> touch, one straight line, no queue: clicks and keys alike
+ears thread     "virtual keyboard", heard by a child process
+finder thread   looks for text boxes, never waited for
 main thread     Qt: draws the halo and nothing else
 """
 
 import argparse
 import logging
 import math
+import queue
 import signal
 import sys
 import threading
@@ -20,39 +21,57 @@ from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from keymouse import __version__, config, remote
+from keymouse import __version__, config, layout, remote
 from keymouse import contracts as c
+from keymouse.ears import Ears
 from keymouse.eyes.camera import Camera
 from keymouse.eyes.landmarker import watch
 from keymouse.halo.overlay import Halo
 from keymouse.halo.theme import AURUM, FROST
-from keymouse.oracle.client import Oracle
 from keymouse.reflex.machine import Reflex
-from keymouse.scribe.decoder import Scribe
-from keymouse.scribe.ledger import Ledger
-from keymouse.scribe.spells import Spellbook
 from keymouse.timing import Timings
-from keymouse.touch.guard import Guard
+from keymouse.touch.finder import Finder
 from keymouse.touch.hotkey import Hotkey
 from keymouse.touch.injector import Touch, parse_chord
-from keymouse.typist import Typist
+from keymouse.trace import Trace
 
 log = logging.getLogger("keymouse")
 
 NO_CAMERA_MS = 4000  # this long without a single frame is worth a word
+STEPS = {
+    1: "step 1: only the cursor moves",
+    2: "step 2: cursor and keyboard, no clicks",
+    3: "step 3: cursor, keyboard, click and scroll",
+}
+ALL_STEPS = 4
 
 
 class Pilot:
     """The vision thread: the only place where a hand turns into input."""
 
-    def __init__(self, cfg, *, touch, halo, typist, timings, looks, on_crash=lambda: None):
-        self.cfg, self.touch, self.halo, self.typist = cfg, touch, halo, typist
+    def __init__(
+        self,
+        cfg,
+        *,
+        touch,
+        halo,
+        timings,
+        looks,
+        on_crash=lambda: None,
+        step=ALL_STEPS,
+        trace=None,
+    ):
+        """step: how much of the app is switched on, for trying it out piece by piece."""
+        self.cfg, self.touch, self.halo = cfg, touch, halo
         self.timings, self._looks, self._on_crash = timings, looks, on_crash
+        self.finder = None  # set by the app: pilot and finder need each other
+        self._step, self._trace = step, trace
         self.stop = threading.Event()
         self._killed = threading.Event()
-        self._command: str | None = None
+        self._commands: queue.SimpleQueue = queue.SimpleQueue()
         self._screen = halo.screen_px
         self._dark_since: int | None = None
+        self._shift = False
         self.reflex = Reflex(cfg, self._screen)
         self._thread = threading.Thread(target=self._run, name="vision", daemon=True)
 
@@ -71,9 +90,12 @@ class Pilot:
         """Works even if this thread is stuck: touch lets go first, reflex follows."""
         self._killed.set()
         self.touch.kill()
+        if self.finder:
+            self.finder.cancel()
 
-    def command(self, name: str):
-        self._command = name
+    def command(self, name: str, reason: str = "remote"):
+        """wake, sleep, show or hide (the keyboard)."""
+        self._commands.put((name, reason))
 
     # -- the thread --------------------------------------------------------
 
@@ -94,6 +116,8 @@ class Pilot:
         events, hud = self.reflex.update(look.t_ms, look.hand)
         self._dispatch(events)
         self.halo.push(hud)
+        if self._trace:
+            self._trace.add(look, hud, events)
         self.timings.add("reflex", (time.perf_counter() - t0) * 1e3)
         if look.hand is not None:
             self.timings.add("eyes", look.latency_ms)
@@ -113,13 +137,17 @@ class Pilot:
         if self._killed.is_set():
             self._dispatch(self.reflex.sleep("kill"))
             self.touch.kill()
+            while not self._commands.empty():
+                self._commands.get()
             self._killed.clear()
-            self._command = None
-        command, self._command = self._command, None
-        if command == "wake":
-            self._dispatch(self.reflex.wake("remote"))
-        elif command == "sleep":
-            self._dispatch(self.reflex.sleep("remote"))
+        while not self._commands.empty():
+            name, reason = self._commands.get()
+            if name == "wake":
+                self._dispatch(self.reflex.wake(reason))
+            elif name == "sleep":
+                self._dispatch(self.reflex.sleep(reason))
+            else:
+                self._dispatch(self.reflex.keyboard(name == "show", reason))
         if self.halo.screen_px != self._screen:  # resolution or scaling changed
             self._dispatch(self.reflex.sleep("kill"))
             self._screen = self.halo.screen_px
@@ -130,27 +158,45 @@ class Pilot:
         for event in events:
             match event:
                 case c.MoveTo(x, y):
-                    if touch.foreign_input():  # our own move would hide it from the typist
-                        self.typist.reset()
                     touch.move(x, y)
-                case c.Press(button, x, y):
-                    touch.press(button, x, y)
-                    self.typist.reset()  # the caret may be anywhere now
-                    self.halo.cue(c.Clicked(x, y, button))
-                case c.Release(button, x, y):
+                case c.KeyTap(key) if self._step >= 2:
+                    self._key(key)
+                case c.Click(x, y, button) if self._step >= 3:
+                    if touch.press(button, x, y):
+                        self.halo.cue(c.Clicked(x, y, button))
                     touch.release(button, x, y)
-                case c.ReleaseAll():
-                    touch.release_all()
-                case c.Scroll(notches):
+                case c.Scroll(notches) if self._step >= 3:
                     touch.scroll(notches)
+                case c.FindBox(near) if self.finder:
+                    self.halo.cue(c.Notice("looking for a text box"))
+                    self.finder.find(near)
                 case c.ModeChanged(old, new, _):
+                    self._shift = False
                     if new is c.Mode.ASLEEP:
                         touch.kill()
-                        self.typist.reset()
+                        if self.finder:
+                            self.finder.cancel()
                     elif old is c.Mode.ASLEEP and not self._killed.is_set():
                         touch.arm()
-                case _:
-                    self.typist.submit(event)
+
+    def _key(self, key: str):
+        """One tap, one key. Nothing is remembered, looked up or corrected."""
+        touch, shift = self.touch, self._shift
+        self._shift = key == layout.SHIFT and not shift
+        if self._shift != shift:
+            self.halo.cue(c.Shifted(self._shift))
+        if key == layout.ENTER:
+            ok = touch.tap_key("enter")
+        elif key == layout.DELETE:
+            ok = touch.backspace(1)
+        elif char := layout.typed(key, shift):
+            ok = touch.type_text(char)
+        else:
+            ok = True
+        if ok:
+            self.halo.cue(c.KeyTapped(key, layout.PAD[key]))
+        elif touch.blocked:
+            self.halo.cue(c.Notice("Windows blocks typing into this window"))
 
 
 class _Bridge(QObject):
@@ -191,6 +237,25 @@ def make_tray(pilot: Pilot, quit_app) -> QSystemTrayIcon:
     return tray
 
 
+def make_finder(pilot: Pilot, touch, halo) -> Finder:
+    def click(x, y):
+        touch.press("left", x, y)
+        touch.release("left", x, y)
+
+    def found(rect):
+        halo.cue(c.BoxFound(*rect))  # first: it decides where the keyboard will hang
+        pilot.command("show", "box")
+
+    return Finder(found, lambda: halo.cue(c.Notice("no text box here")), click)
+
+
+def make_ears(cfg: config.VoiceCfg, pilot: Pilot, halo) -> Ears:
+    def heard(phrase):
+        pilot.command("show" if phrase in cfg.show else "hide", "voice")
+
+    return Ears((*cfg.show, *cfg.hide), heard, lambda why: halo.cue(c.Notice(why)))
+
+
 def setup_logging():
     config.HOME.mkdir(parents=True, exist_ok=True)
     handlers = [RotatingFileHandler(config.HOME / "keymouse.log", maxBytes=500_000, backupCount=1)]
@@ -199,13 +264,11 @@ def setup_logging():
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(message)s", handlers=handlers
     )
-    for chatty in ("httpx", "httpcore", "groq", "google_genai", "comtypes"):
-        logging.getLogger(chatty).setLevel(logging.WARNING)
+    logging.getLogger("comtypes").setLevel(logging.WARNING)
 
 
-def run(cfg: config.Config) -> int:
-    for chord in (*cfg.spells.values(), cfg.safety.kill_switch):
-        parse_chord(chord)  # a typo should stop us here, not in the middle of a spell
+def run(cfg: config.Config, step: int = ALL_STEPS, trace: Trace | None = None) -> int:
+    parse_chord(cfg.safety.kill_switch)  # a typo should stop us here
 
     qt = QApplication.instance() or QApplication(sys.argv[:1])  # first: sets DPI awareness
     qt.setQuitOnLastWindowClosed(False)
@@ -230,43 +293,25 @@ def run(cfg: config.Config) -> int:
 
         closing.append(remote.Remote(on_command).close)
         closing.append(Hotkey(cfg.safety.kill_switch, on_kill).close)
-        guard = Guard(cfg.safety.password_poll_ms)
-        closing.append(guard.close)
         halo = Halo(cfg)
         timings = Timings()
-        typist = Typist(
-            cfg,
-            touch=touch,
-            guard=guard,
-            ledger=Ledger(),
-            make_scribe=lambda: Scribe(cfg.scribe, cache_dir=config.HOME / "cache"),
-            spellbook=Spellbook(cfg),
-            cue=halo.cue,
-            blink=halo.blink,
-            timed=timings.add,
-        )
-        if cfg.oracle.enabled:
-            typist.oracle = Oracle(
-                cfg.oracle,
-                on_advice=typist.submit,
-                on_notice=lambda text: halo.cue(c.Notice(text)),
-                private=lambda: guard.private,
-            )
-            closing.append(typist.oracle.close)
-        typist.start()
-        closing.append(typist.close)
-
         camera = Camera(cfg.camera)
         closing.append(camera.close)
         pilot = holder["pilot"] = Pilot(
             cfg,
             touch=touch,
             halo=halo,
-            typist=typist,
             timings=timings,
             looks=lambda *args: watch(camera, *args),
             on_crash=lambda: bridge.quit.emit(1),
+            step=step,
+            trace=trace,
         )
+        if step not in STEPS:
+            pilot.finder = make_finder(pilot, touch, halo)
+            closing.append(pilot.finder.close)
+            if cfg.voice.enabled:
+                closing.append(make_ears(cfg.voice, pilot, halo).close)
         pilot.start()
         closing.append(pilot.close)
 
@@ -280,7 +325,7 @@ def run(cfg: config.Config) -> int:
 
         kill_switch = cfg.safety.kill_switch.replace("+", " + ")
         log.info("ready, asleep. Hold up an open palm to wake. %s stops everything.", kill_switch)
-        halo.cue(c.Notice("hold up an open palm"))
+        halo.cue(c.Notice(STEPS.get(step, "hold up an open palm")))
         code = qt.exec()
         if stats := timings.summary():
             log.info("timings\n%s", stats)
@@ -302,6 +347,12 @@ def main() -> int:
     parser.add_argument(
         "command", nargs="?", choices=remote.COMMANDS, help="tell the running copy what to do"
     )
+    parser.add_argument("--step", type=int, choices=STEPS, help="switch on only the first steps")
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="save the 21 hand points (never the picture) to look into a problem",
+    )
     args = parser.parse_args()
     if args.command:
         if remote.send(args.command):
@@ -309,11 +360,15 @@ def main() -> int:
         print("KEYMOUSE is not running", file=sys.stderr)
         return 1
     setup_logging()
+    trace = Trace() if args.trace else None
     try:
-        return run(config.load())
+        return run(config.load(), args.step or ALL_STEPS, trace)
     except (remote.AlreadyRunning, ValueError, OSError) as e:
         log.error("%s", e)
         return 1
+    finally:
+        if trace and (path := trace.save(config.HOME)):
+            log.info("hand points saved to %s", path)
 
 
 if __name__ == "__main__":

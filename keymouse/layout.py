@@ -1,7 +1,8 @@
-"""The keyboard as geometry. Scribe matches against it, reflex aims at it, halo draws it.
+"""The keyboard as geometry. Reflex aims at it, halo draws it.
 
 Key space: one unit is one key width. q sits at (0, 0), x grows right, y grows down.
-Row -1 holds the word orbs, row -2 the ghost suggestion, row 3 the star, space and enter.
+PAD is what you tap: digits on row -1, letters on 0 to 2, shift, space and enter on row 3.
+The star, the orbs and the suggestion belong to sweeping whole words, which is parked.
 """
 
 from dataclasses import dataclass
@@ -21,6 +22,17 @@ SPECIALS: dict[str, tuple[float, float]] = {
     ENTER: (9.0, 3.0),
 }
 SPACE_HALF_WIDTH = 1.5
+
+SHIFT = "shift"
+DIGITS = {c: (float(i), -1.0) for i, c in enumerate("1234567890")}
+PAD: dict[str, tuple[float, float]] = {
+    **DIGITS,
+    **KEYS,
+    **{name: at for name, at in SPECIALS.items() if name != STAR},
+    SHIFT: SPECIALS[STAR],
+}
+SHIFTED = {**dict(zip("1234567890", "!@#$%^&*()", strict=True)), COMMA: "?", PERIOD: "!"}
+STICKY = 0.12  # key widths by which the key you are on wins over its neighbours
 
 ORB_ROW = -1.15
 SUGGEST_ROW = -2.05
@@ -53,11 +65,29 @@ def orb_at(p: tuple[float, float], n: int) -> int | None:
 
 def key_at(p: tuple[float, float]) -> str | None:
     """Nearest key to a point, or None when it is off the keyboard."""
+    return _nearest(p, {**KEYS, **SPECIALS})
+
+
+def tap_at(p: tuple[float, float], now_on: str | None = None) -> str | None:
+    """The key a tap at this point means. The key you are on holds on to you a little."""
+    return _nearest(p, PAD, now_on)
+
+
+def typed(key: str, shift: bool) -> str | None:
+    """The character a key types, None for the keys that do something else."""
+    if key == SPACE:
+        return " "
+    if key in (DELETE, ENTER, SHIFT):
+        return None
+    return SHIFTED.get(key, key.upper()) if shift else key
+
+
+def _nearest(p, keys: dict[str, tuple[float, float]], favourite: str | None = None) -> str | None:
     x, y = p
     best, best_d = None, 0.95
-    for name, (kx, ky) in {**KEYS, **SPECIALS}.items():
+    for name, (kx, ky) in keys.items():
         dx = max(0.0, abs(x - kx) - SPACE_HALF_WIDTH) if name == SPACE else x - kx
-        d = (dx * dx + (y - ky) ** 2) ** 0.5
+        d = (dx * dx + (y - ky) ** 2) ** 0.5 - (STICKY if name == favourite else 0.0)
         if d < best_d:
             best, best_d = name, d
     return best
@@ -72,10 +102,13 @@ class Board:
     pitch: float  # pixels per key width
 
     @classmethod
-    def for_screen(cls, width: float, height: float, scale: float = 0.62) -> "Board":
-        """Centred, in the lower part of the screen, `scale` of the width for ten keys."""
+    def for_screen(
+        cls, width: float, height: float, scale: float = 0.62, top: bool = False
+    ) -> "Board":
+        """Centred, `scale` of the width for ten keys, in the lower or upper part of the screen."""
         pitch = min(width * scale / 10, height * 0.115)
-        return cls(width / 2 - 4.5 * pitch, height * 0.93 - 3.4 * pitch, pitch)
+        y0 = height * 0.05 + 1.6 * pitch if top else height * 0.93 - 3.4 * pitch
+        return cls(width / 2 - 4.5 * pitch, y0, pitch)
 
     def to_screen(self, p):
         return self.x0 + p[0] * self.pitch, self.y0 + p[1] * self.pitch

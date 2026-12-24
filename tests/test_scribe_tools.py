@@ -8,12 +8,10 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from keymouse import config
-from keymouse.contracts import Mode, Pose, StrokeDone
-from keymouse.eyes.landmarker import Look
 from keymouse.layout import KEYS, SPECIALS, STAR
 from keymouse.scribe.decoder import Scribe, letters_of
 from keymouse.scribe.spells import Spellbook
-from keymouse.tools import puppet, record, score
+from keymouse.tools import record, score
 
 CFG = config.load(config.Path("none"))
 
@@ -73,13 +71,6 @@ def test_tuning_makes_the_right_words_likelier(scribe):
     assert after.top1 > score.judge(spoiled, sweeps(words, seed=9)).top1
 
 
-def test_a_sweep_through_the_reflex_still_reads(scribe):
-    rng = np.random.default_rng(4)
-    for word in ("hello", "there", "world", "people"):
-        points = score.swept(CFG, word, 0.0, rng)
-        assert scribe.decode(points)[0].word == word
-
-
 def test_the_command_line_judges_the_gate_and_tunes(home, capsys):
     folder = home / "recordings"
     folder.mkdir(parents=True)
@@ -132,7 +123,7 @@ def drag(recorder, points):
 
 
 def test_mouse_sweeps_are_saved_as_score_reads_them(app, session):
-    recorder = record.Recorder(session, None, air=False)
+    recorder = record.Recorder(session, None)
     drag(recorder, path("hello")[:1])  # a click is no sweep
     assert session.prompt == "hello" and "too short" in recorder.note
     drag(recorder, path("hello"))
@@ -151,24 +142,10 @@ def test_mouse_sweeps_are_saved_as_score_reads_them(app, session):
 
 def test_a_spell_must_begin_on_the_star(app, tmp_path):
     book = Spellbook(CFG, tmp_path / "spells.json")
-    recorder = record.Recorder(None, (book, "z"), air=False)
+    recorder = record.Recorder(None, (book, "z"))
     shape = np.array([(0, 0), (2, -2), (0, -2), (2, 0)], float)
     drag(recorder, shape + KEYS["f"])
     assert "star" in recorder.note and not (tmp_path / "spells.json").exists()
     drag(recorder, shape + SPECIALS[STAR])
     assert "learned" in recorder.note and book.match(shape + SPECIALS[STAR]) == "z"
     assert not recorder.grab().isNull()
-
-
-def test_the_air_recorder_never_leaves_the_keyboard():
-    def looks():
-        t = 0
-        steps = [(Pose.FIST, 0.0)] * 40 + [(Pose.POINT, 0.0)] * 6
-        steps += [(Pose.POINT, 1.0)] * 6 + [(Pose.POINT, 0.0)] * 6
-        for pose, pinch in steps:
-            t += 33
-            yield Look(t, puppet.hand(pose=pose, pinch=pinch, t_ms=t), 10.0)
-
-    seen = list(record.air_frames(looks(), CFG, (1600, 900)))
-    assert seen[-1][1].mode is Mode.TYPE
-    assert sum(isinstance(e, StrokeDone) for events, _ in seen for e in events) == 1

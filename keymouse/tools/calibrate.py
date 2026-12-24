@@ -1,9 +1,10 @@
-"""Thirty seconds that fit KEYMOUSE to your hand and your chair.
+"""Forty seconds that fit KEYMOUSE to your hand and your chair.
 
     python -m keymouse.tools.calibrate
 
-You point, pinch, then trace the area you reach without effort. That gives the two pinch thresholds
-and the reach box, written to ~/.keymouse/config.toml. Everything else in that file stays.
+You join two fingers, tap in the air, then trace the area you reach without effort. That gives the
+thresholds for joining and tapping and the reach box, written to ~/.keymouse/config.toml.
+Everything else in that file stays.
 """
 
 import json
@@ -22,7 +23,7 @@ import numpy as np
 from keymouse import config
 from keymouse.eyes.camera import Camera
 from keymouse.eyes.landmarker import Look, watch
-from keymouse.reflex.poses import pinch_ratio
+from keymouse.reflex import poses
 from keymouse.tools.latency import AURUM, DIM, FROST, draw_hand, every_frame, show
 
 # ---------------------------------------------------------------------------
@@ -30,42 +31,62 @@ from keymouse.tools.latency import AURUM, DIM, FROST, draw_hand, every_frame, sh
 # ---------------------------------------------------------------------------
 
 MIN_SAMPLES = 30  # a second of video
-MIN_PINCHES = 3
-MIN_CONTRAST = 0.2  # open minus closed ratio; less and noise alone would click
-CLOSE_AT = 0.25  # share of the way from closed to open
+MIN_JOINS = 3
+MIN_TAPS = 4
+MIN_CONTRAST = 0.15  # apart minus joined, in palm lengths; less and noise alone would click
+CLOSE_AT = 0.25  # share of the way from joined to apart
 RELEASE_AT = 0.5
 
-MIN_SPAN = (0.3, 0.25)  # a smaller reach box makes the cursor twitchy
+DIP = 0.06  # palm lengths: less than this is not a tap but a tremor
+PRESS_AT = 0.45  # share of your lazier taps that has to be reached
+PRESS = (0.08, 0.3)
+MIN_SPAN = (0.45, 0.4)  # a smaller reach box makes the cursor twitchy and the keys tiny
 MOVED = 0.1  # less travel than this on either axis and nothing was traced
 EDGE = (0.05, 0.95)  # beyond this, parts of the hand leave the picture
 
 
-def fit_pinch(open_ratios, pinching_ratios) -> tuple[float, float] | None:
-    """(close, release), placed between your closed pinch and your open fingers.
+def fit_join(apart_gaps, joining_gaps) -> tuple[float, float] | None:
+    """(close, release), placed between your joined fingers and your parted ones.
 
-    open_ratios come from pointing without a pinch, pinching_ratios from several pinches in a row.
+    apart_gaps come from two fingers held apart, joining_gaps from joining them several times.
     """
-    apart = _clean(open_ratios)
-    pinching = _clean(pinching_ratios)
-    if len(apart) < MIN_SAMPLES or len(pinching) < MIN_SAMPLES:
+    apart = _clean(apart_gaps)
+    joining = _clean(joining_gaps)
+    if len(apart) < MIN_SAMPLES or len(joining) < MIN_SAMPLES:
         return None
-    # A median of three kills single-frame glitches without rounding off quick pinches.
-    pinching = np.median(np.lib.stride_tricks.sliding_window_view(pinching, 3), axis=1)
+    # A median of three kills single-frame glitches without rounding off quick joins.
+    joining = np.median(np.lib.stride_tricks.sliding_window_view(joining, 3), axis=1)
     open_level = float(np.percentile(apart, 10))
-    halfway = (open_level + float(pinching.min())) / 2
-    edges = np.flatnonzero(np.diff(np.r_[False, pinching < halfway, False].astype(int)))
+    halfway = (open_level + float(joining.min())) / 2
+    edges = np.flatnonzero(np.diff(np.r_[False, joining < halfway, False].astype(int)))
     starts, ends = edges[::2], edges[1::2]
-    if len(starts) < MIN_PINCHES:
+    if len(starts) < MIN_JOINS:
         return None
-    # Nearly the laziest pinch and the laziest opening: those have to register too, and an
-    # opening that does not reach `release` would leave the button held.
-    depths = [pinching[a:b].min() for a, b in zip(starts, ends, strict=True)]
-    peaks = [pinching[a:b].max() for a, b in zip(ends, starts[1:], strict=False)]
+    # Nearly the laziest join and the laziest parting: those have to register too, and a
+    # parting that does not reach `release` would never click.
+    depths = [joining[a:b].min() for a, b in zip(starts, ends, strict=True)]
+    peaks = [joining[a:b].max() for a, b in zip(ends, starts[1:], strict=False)]
     closed = float(np.percentile(depths, 80))
     contrast = min(open_level, float(np.percentile(peaks, 20))) - closed
     if contrast < MIN_CONTRAST:
         return None
     return round(closed + CLOSE_AT * contrast, 3), round(closed + RELEASE_AT * contrast, 3)
+
+
+def fit_tap(heights) -> float | None:
+    """`press`, from the height of a fingertip that tapped several times."""
+    heights = _clean(heights)
+    if len(heights) < MIN_SAMPLES:
+        return None
+    rest = float(np.percentile(heights, 70))
+    down = heights < rest - DIP
+    edges = np.flatnonzero(np.diff(np.r_[False, down, False].astype(int)))
+    depths = [rest - heights[a:b].min() for a, b in zip(edges[::2], edges[1::2], strict=True)]
+    depths = [d for d in depths if d > 2 * DIP]
+    if len(depths) < MIN_TAPS:
+        return None
+    press = PRESS_AT * float(np.percentile(depths, 25))
+    return round(min(max(press, PRESS[0]), PRESS[1]), 3)
 
 
 def fit_reach(points) -> tuple[tuple[float, float], tuple[float, float]] | None:
@@ -161,8 +182,9 @@ class Step:
 
 
 STEPS = (
-    Step("open", "Point at the screen, hand relaxed, no pinch", 3000),
-    Step("pinch", "Pinch and let go, about once a second", 9000),
+    Step("apart", "Hold up index and middle finger, apart", 3000),
+    Step("join", "Join them and part them, once a second", 8000),
+    Step("tap", "Tap the air with your index finger, once a second", 8000),
     Step("reach", "Trace the edge of what you reach with ease", 12000),
 )
 
@@ -171,7 +193,10 @@ STEPS = (
 class Session:
     """Walks through STEPS on time spent with a hand in view, and collects the samples."""
 
-    ratios: dict[str, list[float]] = field(default_factory=lambda: {"open": [], "pinch": []})
+    aspect: float = 4 / 3  # of the camera picture
+    samples: dict[str, list[float]] = field(
+        default_factory=lambda: {"apart": [], "join": [], "tap": []}
+    )
     points: list[tuple[float, float]] = field(default_factory=list)
     index: int = 0
     spent_ms: int = 0  # in this step
@@ -209,9 +234,12 @@ class Session:
             return
         if self.step.name == "reach":
             image = look.hand.image
-            self.points.append(tuple(float(v) for v in (image[4, :2] + image[8, :2]) / 2))
+            self.points.append((float(image[8, 0]), float(image[8, 1])))
         else:
-            self.ratios[self.step.name].append(float(pinch_ratio(look.hand.world)))
+            p = poses.flat(look.hand.image, self.aspect)
+            tap = self.step.name == "tap"
+            value = poses.lift(p, look.hand.world.tolist()) if tap else poses.gap(p)
+            self.samples[self.step.name].append(value)
         if self.spent_ms >= READ_MS + self.step.record_ms:
             self.index += 1
             self.spent_ms = 0
@@ -220,13 +248,21 @@ class Session:
         """(sections to save, lines to tell the user)."""
         changes: dict[str, dict] = {}
         lines = []
-        if pinch := fit_pinch(self.ratios["open"], self.ratios["pinch"]):
-            changes["pinch"] = {"close": pinch[0], "release": pinch[1]}
-            lines.append(f"pinch: close {pinch[0]:.2f}, release {pinch[1]:.2f}")
+        if join := fit_join(self.samples["apart"], self.samples["join"]):
+            changes["join"] = {"close": join[0], "release": join[1]}
+            lines.append(f"join: close {join[0]:.2f}, release {join[1]:.2f}")
         else:
             lines.append(
-                f"pinch: kept close {cfg.pinch.close:.2f}, release {cfg.pinch.release:.2f}. "
-                f"I need {MIN_PINCHES} clear pinches, opening the fingers wide in between."
+                f"join: kept close {cfg.join.close:.2f}, release {cfg.join.release:.2f}. "
+                f"I need to see the fingers meet {MIN_JOINS} times, and part clearly in between."
+            )
+        if press := fit_tap(self.samples["tap"]):
+            changes["tap"] = {"press": press}
+            lines.append(f"tap: press {press:.2f}")
+        else:
+            lines.append(
+                f"tap: kept press {cfg.tap.press:.2f}. "
+                f"I need {MIN_TAPS} clear taps of the index finger alone."
             )
         if reach := fit_reach(self.points):
             changes["reach"] = {"x": list(reach[0]), "y": list(reach[1])}
@@ -266,7 +302,7 @@ def main() -> int:
     cfg = config.load(path)
     camera = Camera(cfg.camera)
     looks = watch(camera, every_frame(cfg), asleep=lambda: False, stop=threading.Event())
-    session = Session()
+    session = Session(cfg.camera.width / cfg.camera.height)
     quit_early = False
     try:
         for look in looks:

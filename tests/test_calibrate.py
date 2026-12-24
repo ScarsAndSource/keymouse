@@ -5,14 +5,14 @@ import numpy as np
 import pytest
 
 from keymouse import config
-from keymouse.contracts import HandFrame
+from keymouse.contracts import Pose
 from keymouse.eyes.landmarker import Look
-from keymouse.tools import calibrate
-from keymouse.tools.calibrate import STEPS, Session, draw, fit_pinch, fit_reach, save
+from keymouse.tools import calibrate, puppet
+from keymouse.tools.calibrate import STEPS, Session, draw, fit_join, fit_reach, fit_tap, save
 
 
-def pinching(closed=0.1, opened=0.7, times=6, noise=0.0, seed=0):
-    """Ratios of someone pinching about once a second at 30 fps."""
+def joining(closed=0.1, opened=0.7, times=6, noise=0.0, seed=0):
+    """Gaps of someone joining two fingers about once a second at 30 fps."""
     wave = (1 + np.cos(np.linspace(0, 2 * math.pi * times, 30 * times))) / 2
     wave = np.clip(1.6 * wave - 0.3, 0, 1)  # dwell a little at both ends
     clean = closed + (opened - closed) * wave
@@ -26,48 +26,69 @@ def loop(x=(0.25, 0.75), y=(0.2, 0.6), n=300):
     return np.c_[centre + radius * np.cos(a), middle + height * np.sin(a)]
 
 
-# -- pinch ------------------------------------------------------------------
+# -- join -------------------------------------------------------------------
 
 
-def test_a_typical_hand_lands_on_the_shipped_thresholds():
-    assert fit_pinch(np.full(90, 0.7), pinching()) == pytest.approx((0.25, 0.40), abs=0.01)
+def test_thresholds_land_between_joined_and_apart():
+    assert fit_join(np.full(90, 0.7), joining()) == pytest.approx((0.25, 0.40), abs=0.01)
 
 
 @pytest.mark.parametrize("seed", range(10))
 def test_noise_and_glitches_barely_move_the_thresholds(seed):
     rng = np.random.default_rng(seed)
     opened = rng.normal(0.75, 0.04, 90)
-    pinches = pinching(noise=0.03, seed=seed)
-    pinches[rng.integers(0, len(pinches), 5)] = rng.uniform(0, 3, 5)
+    joins = joining(noise=0.03, seed=seed)
+    joins[rng.integers(0, len(joins), 5)] = rng.uniform(0, 3, 5)
     opened[:2] = math.nan, math.inf
-    close, release = fit_pinch(opened, pinches)
+    close, release = fit_join(opened, joins)
     assert 0.17 < close < 0.32
     assert 0.33 < release < 0.50
 
 
-def test_every_pinch_registers_and_every_opening_releases():
-    lazy = np.concatenate([pinching(0.05, 0.9, 3), pinching(0.25, 0.6, 3)])
-    close, release = fit_pinch(np.full(90, 0.9), lazy)
+def test_every_join_registers_and_every_parting_releases():
+    lazy = np.concatenate([joining(0.05, 0.9, 3), joining(0.25, 0.6, 3)])
+    close, release = fit_join(np.full(90, 0.9), lazy)
     assert close > 0.25
     assert release < 0.6
 
 
 @pytest.mark.parametrize(
-    ("opened", "pinches"),
+    ("opened", "joins"),
     [
         ([], []),
-        (np.full(90, 0.7), pinching()[:20]),
-        (np.full(10, 0.7), pinching()),
-        (np.full(90, 0.7), pinching(times=2)),  # too few pinches
-        (np.full(90, 0.7), np.full(270, 0.7)),  # never pinched
+        (np.full(90, 0.7), joining()[:20]),
+        (np.full(10, 0.7), joining()),
+        (np.full(90, 0.7), joining(times=2)),  # too few joins
+        (np.full(90, 0.7), np.full(270, 0.7)),  # never joined
         (np.full(90, 0.7), np.random.default_rng(1).normal(0.7, 0.04, 270)),
-        (np.full(90, 0.25), pinching(0.1, 0.25)),  # open and closed look alike
-        (np.full(90, math.nan), pinching()),
+        (np.full(90, 0.25), joining(0.15, 0.25)),  # open and closed look alike
+        (np.full(90, math.nan), joining()),
     ],
     ids=["nothing", "short", "short open", "two", "none", "noise", "alike", "nan"],
 )
-def test_unconvincing_pinches_are_refused(opened, pinches):
-    assert fit_pinch(opened, pinches) is None
+def test_unconvincing_joins_are_refused(opened, joins):
+    assert fit_join(opened, joins) is None
+
+
+# -- tap --------------------------------------------------------------------
+
+
+def tapping(depth=0.4, times=6, noise=0.01):
+    heights = np.full(40 * times, 0.7)
+    for i in range(times):
+        heights[40 * i + 20 : 40 * i + 25] -= depth * np.array((0.3, 0.8, 1, 0.7, 0.2))
+    return heights + np.random.default_rng(2).normal(0, noise, len(heights))
+
+
+def test_press_is_a_good_part_of_your_own_taps():
+    assert fit_tap(tapping(0.4)) == pytest.approx(0.18, abs=0.02)
+    assert fit_tap(tapping(0.2)) < 0.11
+    assert fit_tap(tapping(1.5)) == 0.3
+
+
+def test_unconvincing_taps_are_refused():
+    for heights in ([], tapping(times=2), tapping(0.05), np.full(200, 0.7), [math.nan] * 99):
+        assert fit_tap(heights) is None
 
 
 # -- reach ------------------------------------------------------------------
@@ -112,14 +133,14 @@ def test_an_unconvincing_trace_is_refused(points):
 
 # -- file -------------------------------------------------------------------
 
-CHANGES = {"pinch": {"close": 0.2, "release": 0.35}, "reach": {"x": [0.1, 0.9], "y": [0.2, 0.6]}}
+CHANGES = {"join": {"close": 0.2, "release": 0.35}, "reach": {"x": [0.1, 0.9], "y": [0.2, 0.6]}}
 
 
 def test_save_creates_the_file(tmp_path):
     path = tmp_path / "home" / "config.toml"
     save(path, CHANGES)
     cfg = config.load(path)
-    assert (cfg.pinch.close, cfg.pinch.release, cfg.reach.x) == (0.2, 0.35, (0.1, 0.9))
+    assert (cfg.join.close, cfg.join.release, cfg.reach.x) == (0.2, 0.35, (0.1, 0.9))
     assert tomllib.loads(path.read_text("utf-8")) == CHANGES
     assert [p.name for p in path.parent.iterdir()] == ["config.toml"]
 
@@ -127,7 +148,7 @@ def test_save_creates_the_file(tmp_path):
 def test_save_keeps_everything_else(tmp_path):
     path = tmp_path / "config.toml"
     original = """# mine
-[pinch]
+[join]
 close = 0.3   # old
 frames = 3
 
@@ -146,16 +167,16 @@ enabled = false
     before = tomllib.loads(original)
     save(path, CHANGES)
     after = tomllib.loads(path.read_text("utf-8"))
-    assert after.pop("pinch") == {"close": 0.2, "release": 0.35, "frames": 3}
+    assert after.pop("join") == {"close": 0.2, "release": 0.35, "frames": 3}
     assert after.pop("reach") == CHANGES["reach"]
-    del before["pinch"]
+    del before["join"]
     assert after == before
     assert path.with_name("config.toml.bak").read_text("utf-8") == original
 
 
 @pytest.mark.parametrize(
     ("original", "changes"),
-    [("[pinch]\nclose = 0.3\n", {"pinch": {"close": 0.9}}), ("[nonsense]\na = 1\n", CHANGES)],
+    [("[join]\nclose = 0.3\n", {"join": {"close": 0.9}}), ("[nonsense]\na = 1\n", CHANGES)],
     ids=["bad result", "bad original"],
 )
 def test_a_config_that_would_not_load_never_replaces_the_old_one(tmp_path, original, changes):
@@ -170,56 +191,49 @@ def test_a_config_that_would_not_load_never_replaces_the_old_one(tmp_path, origi
 # -- session ----------------------------------------------------------------
 
 
-def hand(ratio, at=(0.5, 0.5)):
-    image = np.full((21, 3), 0.5, np.float32)
-    image[4, :2] = at[0] - 0.02, at[1]
-    image[8, :2] = at[0] + 0.02, at[1]
-    world = np.zeros((21, 3), np.float32)
-    world[9] = 0, -0.1, 0
-    world[8] = 0, -0.1, 0
-    world[4] = 0.1 * ratio, -0.1, 0
-    return HandFrame(0, image, world)
-
-
-def perform(ratio, at):
-    """A whole session at 30 fps; ratio and at are functions of the time in ms."""
-    t = 0
-    while t < 120_000:
-        yield Look(t, hand(ratio(t), at(t)), 15.0)
-        t += 33
-
-
-def good_ratio(t):
-    in_pinch_step = 5000 < t < 16_000
-    return 0.7 if not in_pinch_step or t % 1000 < 600 else 0.1
+def hand(t, at=(0.5, 0.5), moving=True):
+    """What the hand of a patient user does at this time of the session."""
+    when = t % 1000 / 1000
+    if t < 15_000:  # apart, then joining
+        join = float(moving and t > 5000 and when > 0.6)
+        return puppet.hand(Pose.TWO, at, join=join, t_ms=t)
+    tap = math.sin(math.pi * when * 4) ** 2 if moving and t < 25_000 and when < 0.25 else 0.0
+    return puppet.hand(Pose.POINT, at, tap=tap, t_ms=t)
 
 
 def good_loop(t):
-    return 0.5 + 0.25 * math.cos(t / 900), 0.45 + 0.2 * math.sin(t / 900)
+    return 0.5 + 0.25 * math.cos(t / 900), 0.5 + 0.22 * math.sin(t / 900)
 
 
-def test_a_session_measures_both(monkeypatch):
+def perform(at=good_loop, moving=True):
+    """A whole session at 30 fps."""
+    for t in range(0, 120_000, 33):
+        yield Look(t, hand(t, at(t), moving), 15.0)
+
+
+def test_a_session_measures_everything():
     session = Session()
     canvas = np.zeros((480, 640, 3), np.uint8)
-    for look in perform(good_ratio, good_loop):
+    for look in perform():
         session.feed(look)
         draw(canvas, session, look)
         assert 0 <= session.progress <= 1.05
         if session.done:
             break
-    assert look.t_ms <= 32_000  # the promised half minute
+    assert look.t_ms <= 42_000  # the promised forty seconds
     assert not session.gave_up
     changes, lines = session.result(config.load(config.DEFAULTS))
-    assert changes["pinch"]["close"] == pytest.approx(0.25, abs=0.02)
-    assert changes["pinch"]["release"] == pytest.approx(0.40, abs=0.02)
+    assert changes["join"]["close"] == pytest.approx(0.28, abs=0.03)
+    assert changes["join"]["release"] == pytest.approx(0.37, abs=0.03)
+    assert 0.1 < changes["tap"]["press"] <= 0.3
     assert changes["reach"]["x"] == pytest.approx([0.25, 0.75], abs=0.02)
-    assert changes["reach"]["y"] == pytest.approx([0.25, 0.65], abs=0.02)
-    assert len(lines) == 2
+    assert changes["reach"]["y"] == pytest.approx([0.28, 0.72], abs=0.02)
+    assert len(lines) == 3
 
 
 def test_a_lazy_session_keeps_the_defaults_and_says_so():
     session = Session()
-    for look in perform(lambda t: 0.7, lambda t: (0.5, 0.5)):
+    for look in perform(lambda t: (0.5, 0.5), moving=False):
         session.feed(look)
     changes, lines = session.result(config.load(config.DEFAULTS))
     assert changes == {}
@@ -228,26 +242,26 @@ def test_a_lazy_session_keeps_the_defaults_and_says_so():
 
 def test_time_stands_still_without_a_hand_and_then_gives_up():
     session = Session()
-    session.feed(Look(0, hand(0.7), 15.0))
+    session.feed(Look(0, hand(0), 15.0))
     for t in range(250, 15_000, 250):
         session.feed(Look(t, None, math.nan))
     assert session.step is STEPS[0] and session.spent_ms == 0 and not session.done
-    session.feed(Look(15_000, hand(0.7), 15.0))
+    session.feed(Look(15_000, hand(0), 15.0))
     for t in range(15_250, 40_000, 250):
         session.feed(Look(t, None, math.nan))
     assert session.gave_up and session.done
 
 
 @pytest.mark.parametrize(
-    ("ratio", "stays_open", "code", "sections"),
+    ("moving", "stays_open", "code", "sections"),
     [
-        (good_ratio, True, 0, {"pinch", "reach"}),
-        (lambda t: 0.7, True, 0, {"reach"}),
-        (good_ratio, False, 1, None),
+        (True, True, 0, {"join", "tap", "reach"}),
+        (False, True, 0, {"reach"}),
+        (True, False, 1, None),
     ],
-    ids=["both", "reach only", "window closed"],
+    ids=["all", "reach only", "window closed"],
 )
-def test_main_end_to_end(monkeypatch, tmp_path, capsys, ratio, stays_open, code, sections):
+def test_main_end_to_end(monkeypatch, tmp_path, capsys, moving, stays_open, code, sections):
     class FakeCamera:
         def __init__(self, cfg):
             pass
@@ -256,7 +270,7 @@ def test_main_end_to_end(monkeypatch, tmp_path, capsys, ratio, stays_open, code,
             pass
 
     def fake_watch(camera, cfg, asleep, stop):
-        yield from perform(ratio, good_loop)
+        yield from perform(moving=moving)
 
     monkeypatch.setattr(config, "HOME", tmp_path)
     monkeypatch.setattr(calibrate, "Camera", FakeCamera)
@@ -270,4 +284,4 @@ def test_main_end_to_end(monkeypatch, tmp_path, capsys, ratio, stays_open, code,
         assert not path.exists() and "Nothing was changed" in out
     else:
         assert set(tomllib.loads(path.read_text("utf-8"))) == sections
-        assert ("pinch: kept" in out) == ("pinch" not in sections)
+        assert ("join: kept" in out) == ("join" not in sections)

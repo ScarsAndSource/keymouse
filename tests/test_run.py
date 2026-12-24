@@ -1,10 +1,11 @@
 """Starts the real app, all threads and the real halo, with only Windows and the webcam faked."""
 
+import dataclasses
 import threading
 import time
 
 import pytest
-from fakes import FakeGuard, FakeTouch
+from fakes import FakeTouch
 
 from keymouse import app, layout
 from keymouse.contracts import Pose
@@ -23,14 +24,13 @@ class Closable:
         self.closed = True
 
 
-class Guard(Closable, FakeGuard):
-    def __init__(self, poll_ms):
-        Closable.__init__(self, poll_ms)
-        FakeGuard.__init__(self)
+class Finder(Closable):
+    def cancel(self):
+        pass
 
 
 def performance(cfg, asleep, stop):
-    """Wake, bring the keys, sweep h-e-l-o, pinch enter, sleep, then quit from outside."""
+    """Wake, bring the keys, tap h-e-l-l-o and enter, sleep, then quit from outside."""
     left, top, right, bottom = layout.REACH
     (x0, x1), (y0, y1) = cfg.reach.x, cfg.reach.y
 
@@ -38,22 +38,17 @@ def performance(cfg, asleep, stop):
         u, v = (p[0] - left) / (right - left), (p[1] - top) / (bottom - top)
         return x0 + u * (x1 - x0), y0 + v * (y1 - y0)
 
-    def sweep(spots):
-        yield from [dict(at=key(spots[0]))] * 12
-        yield from [dict(at=key(spots[0]), pinch=1.0)] * 5
-        for (ax, ay), (bx, by) in zip(spots, spots[1:], strict=False):
-            for i in range(1, 9):
-                p = ax + (bx - ax) * i / 8, ay + (by - ay) * i / 8
-                yield dict(at=key(p), pinch=1.0)
-        yield from [dict(at=key(spots[-1]), pinch=1.0)] * 8
-        yield from [dict(at=key(spots[-1]))] * 6
+    def tap(name):
+        at = key(layout.PAD[name])
+        yield from [dict(at=at)] * 14
+        yield from [dict(at=at, tap=u) for u in (0.3, 0.8, 0.8, 0.3)]
+        yield from [dict(at=at)] * 4
 
     script = [
         *[dict(pose=Pose.PALM)] * 25,
         *[dict(pose=Pose.SHAKA)] * 20,
-        *sweep([layout.KEYS[c] for c in "helo"]),
-        *sweep([layout.SPECIALS[layout.ENTER]]),
-        *[dict(pose=Pose.FIST)] * 25,
+        *[hand for name in (*"hello", layout.ENTER) for hand in tap(name)],
+        *[dict(pose=Pose.FIST)] * 40,
     ]
     for i, hand in enumerate(script):
         if stop.is_set():
@@ -69,7 +64,8 @@ def stage(monkeypatch):
     touch = FakeTouch()
     touch.armed = False
     monkeypatch.setattr(app, "Touch", lambda: touch)
-    monkeypatch.setattr(app, "Guard", Guard)
+    monkeypatch.setattr(app, "Finder", Finder)
+    monkeypatch.setattr(app, "Ears", Closable)
     monkeypatch.setattr(app, "Hotkey", Closable)
     monkeypatch.setattr(app, "Camera", Closable)
     monkeypatch.setattr(app.remote, "Remote", Closable)
@@ -81,22 +77,26 @@ def test_the_whole_show(stage, cfg, monkeypatch, home):
 
     def looks(camera, *args):
         yield from performance(*args)
-        deadline = time.monotonic() + 10
-        while not touch.sent and time.monotonic() < deadline:  # scribe may still be loading
-            time.sleep(0.02)
         on_command = Closable.made[0].args[0]
         threading.Thread(target=on_command, args=("quit",)).start()
 
-    # Strokes queued while the dictionary loads would be dropped by the final fist, so load first.
-    built = app.Scribe(cfg.scribe)
-    monkeypatch.setattr(app, "Scribe", lambda *a, **k: built)
     monkeypatch.setattr(app, "watch", looks)
     home.mkdir()
     assert app.run(cfg) == 0
     assert touch.sent == ["hello"]
     assert not touch.armed and not touch.held
     assert Closable.made and all(c.closed for c in Closable.made)
-    assert not [t for t in threading.enumerate() if t.name in ("vision", "typist")]
+    assert not [t for t in threading.enumerate() if t.name == "vision"]
+
+
+def test_the_first_steps_leave_out_voice_and_finder(stage, cfg, monkeypatch, home):
+    monkeypatch.setattr(app, "watch", lambda *_: iter(()))
+    monkeypatch.setattr(app.QTimer, "start", lambda self, *a: None)
+    timer = threading.Timer(0.3, lambda: Closable.made[0].args[0]("quit"))
+    timer.start()
+    home.mkdir()
+    assert app.run(cfg, step=1) == 0
+    assert len(Closable.made) == 3  # remote, kill switch, camera
 
 
 def test_a_vision_crash_ends_the_app_with_an_error(stage, cfg, monkeypatch, home):
@@ -110,8 +110,8 @@ def test_a_vision_crash_ends_the_app_with_an_error(stage, cfg, monkeypatch, home
     assert not stage.armed and all(c.closed for c in Closable.made)
 
 
-def test_a_bad_spell_chord_stops_the_start(stage, cfg):
-    cfg.spells["z"] = "ctrl+zz"
+def test_a_bad_kill_switch_stops_the_start(stage, cfg):
+    cfg = dataclasses.replace(cfg, safety=dataclasses.replace(cfg.safety, kill_switch="ctrl+zz"))
     with pytest.raises(ValueError, match="zz"):
         app.run(cfg)
     assert Closable.made == []

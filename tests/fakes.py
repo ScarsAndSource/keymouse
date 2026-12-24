@@ -27,6 +27,7 @@ class FakeTouch:
             assert not self.held, "two buttons down"
             self.held.add(button)
             self.log.append(("press", button, x, y))
+        return self.armed
 
     def release(self, button, x, y):
         if button in self.held:
@@ -47,10 +48,11 @@ class FakeTouch:
         return True
 
     def type_text(self, text):
-        self.edit(0, text)
+        return self.edit(0, text)
 
     def backspace(self, n):
         self.box = self.box[: max(0, len(self.box) - n)]
+        return self.armed and not self.blocked
 
     def tap_key(self, name):
         if not self.armed or self.blocked:

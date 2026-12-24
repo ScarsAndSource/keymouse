@@ -4,8 +4,8 @@
     python -m keymouse.tools.demo --render docs/demo.gif  draw it into a file, plus hero.png
 
 The hand is a puppet and the chat window is painted. Everything between them is the app itself:
-the reflex reads the hand, the scribe reads the sweep, the halo draws. Nothing touches your mouse
-or keyboard.
+the reflex reads the hand, the pilot carries it out, the halo draws. Nothing touches your mouse or
+keyboard.
 """
 
 import argparse
@@ -19,28 +19,28 @@ import numpy as np
 
 from keymouse import config, layout
 from keymouse import contracts as c
-from keymouse.reflex.machine import Reflex
+from keymouse.eyes.landmarker import Look
 from keymouse.tools import puppet
 
 STAGE = (1280, 720)  # logical pixels of a rendered show
 GIF_WIDTH = 960
 GIF_FRAME_MS = 30
-HERO_MS = 6000  # the comet in the middle of the word
+HERO_MS = 6480  # in the middle of the word
 HAND_MS = 1000 / 30
-SWEEP = "helo"  # one line through h, e, l and o; the double l needs nothing extra
-SUGGESTION = "from thin air"
+WORD = "hello"
 QUESTION = "so, does it work?"
-CLOSING_MS = 120  # how long the puppet takes to change its grip
+CLOSING_MS = 120  # how long the puppet takes to join its fingers
 
 
 @dataclass(frozen=True)
 class Beat:
-    """One movement: get to `to` within `ms`, in this pose, with the fingers this far closed."""
+    """One movement: get to `to` within `ms`, in this pose, perhaps with a tap on the way."""
 
     ms: float
     to: tuple[float, float]  # image coordinates
     pose: c.Pose = c.Pose.POINT
-    pinch: float = 0.0
+    join: float = 0.0
+    tap: bool = False
 
 
 def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
@@ -57,28 +57,23 @@ def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
 
     pose = c.Pose
     start, chat, rest = screen(0.62, 0.66), screen(*chat_at), screen(0.5, 0.5)
-    first, *others = SWEEP
+    typing = []
+    for name in (*WORD, layout.ENTER):
+        typing += [Beat(370, key(name)), Beat(90, key(name)), Beat(200, key(name), tap=True)]
     return [
         Beat(950, start, pose.PALM),
         Beat(250, start),
         Beat(800, chat),
-        Beat(250, chat),
-        Beat(200, chat, pinch=1),
-        Beat(250, chat),
+        Beat(250, chat, pose.TWO),
+        Beat(260, chat, pose.TWO, join=1),
+        Beat(250, chat, pose.TWO),
         Beat(650, rest, pose.SHAKA),
         Beat(350, rest),
-        Beat(600, key(first)),
-        Beat(200, key(first)),
-        Beat(220, key(first), pinch=1),
-        *(Beat(430, key(k), pinch=1) for k in others),
-        Beat(260, key(others[-1]), pinch=1),
-        Beat(1700, key(others[-1])),
-        Beat(650, key(others[-1]), pose.THUMB_UP),
-        Beat(600, key(layout.ENTER)),
-        Beat(200, key(layout.ENTER)),
-        Beat(150, key(layout.ENTER), pinch=1),
-        Beat(600, key(layout.ENTER)),
-        Beat(850, key(layout.ENTER), pose.FIST),
+        *typing[:-3],
+        Beat(500, key(WORD[-1])),
+        *typing[-3:],
+        Beat(700, key(layout.ENTER)),
+        Beat(1050, key(layout.ENTER), pose.FIST),
     ]
 
 
@@ -88,75 +83,78 @@ def perform(beats: list[Beat], entry_ms: float = 500) -> Iterator[tuple[float, c
     while t < entry_ms:
         yield t, None
         t += HAND_MS
-    at, pinch, begin = np.array(beats[0].to), 0.0, entry_ms
+    at, join, begin = np.array(beats[0].to), 0.0, entry_ms
     for beat in beats:
-        start, squeezed = at, pinch
+        start, joined = at, join
         while t < begin + beat.ms:
             u = (t - begin) / beat.ms
             grip = min(1.0, (t - begin) / CLOSING_MS)
             at = start + (np.array(beat.to) - start) * u * u * (3 - 2 * u)
-            pinch = squeezed + (beat.pinch - squeezed) * grip
+            join = joined + (beat.join - joined) * grip
+            tap = np.sin(np.pi * u) ** 2 if beat.tap else 0.0
             sway = 0.002 * np.array((np.sin(t / 310), np.sin(t / 430)))
-            yield t, puppet.hand(beat.pose, tuple(at + sway), pinch, t_ms=round(t))
+            yield t, puppet.hand(beat.pose, tuple(at + sway), join, tap, t_ms=round(t))
             t += HAND_MS
-        at, pinch, begin = np.array(beat.to), beat.pinch, begin + beat.ms
+        at, join, begin = np.array(beat.to), beat.join, begin + beat.ms
     while t < begin + 1100:
         yield t, None
         t += HAND_MS
 
 
 class Chat:
-    """What the show types into."""
+    """What the show types into. It takes the place of touch, so Windows never hears of it."""
+
+    blocked = False
 
     def __init__(self):
         self.focused = False
         self.text = ""
         self.sent: list[str] = []
 
-    def send(self):
+    def arm(self):
+        pass
+
+    def kill(self):
+        pass
+
+    def move(self, x, y):
+        pass
+
+    def scroll(self, notches):
+        pass
+
+    def press(self, button, x, y) -> bool:
+        self.focused = True
+        return True
+
+    def release(self, button, x, y):
+        pass
+
+    def type_text(self, text) -> bool:
+        self.text += text
+        return True
+
+    def backspace(self, n) -> bool:
+        self.text = self.text[:-n]
+        return True
+
+    def tap_key(self, name) -> bool:
         self.sent.append(self.text)
         self.text = ""
+        return True
 
 
 class Director:
-    """Stands where the app would: reflex events go to the scribe, and come back as cues."""
+    """Feeds the puppet's hand to the app's own pilot, one camera frame at a time."""
 
     def __init__(self, cfg: config.Config, halo, chat: Chat):
-        from keymouse.scribe.decoder import Scribe
+        from keymouse.app import Pilot
+        from keymouse.timing import Timings
 
-        self._halo, self._chat = halo, chat
-        self._reflex = Reflex(cfg, halo.screen_px)
-        self._scribe = Scribe(cfg.scribe)
-        self._suggest_at: float | None = None
+        self._pilot = Pilot(cfg, touch=chat, halo=halo, timings=Timings(), looks=lambda *_: ())
 
     def frame(self, t: float, hand: c.HandFrame | None) -> None:
-        events, hud = self._reflex.update(round(t), hand)
-        self._halo.push(hud)
-        for event in events:
-            match event:
-                case c.Press(button, x, y):
-                    self._chat.focused = True
-                    self._halo.cue(c.Clicked(x, y, button))
-                case c.StrokeDone(stroke):
-                    self._stroke(stroke, t)
-                case c.Accept():
-                    self._chat.text += " " + SUGGESTION
-                    self._halo.cue(c.OrbsCleared())
-                    self._halo.cue(c.SuggestionAccepted(SUGGESTION))
-        if self._suggest_at is not None and t >= self._suggest_at:
-            self._suggest_at = None
-            self._halo.cue(c.Suggested(SUGGESTION))
-
-    def _stroke(self, stroke: c.Stroke, t: float) -> None:
-        if self._scribe.is_tap(stroke.points):
-            key = layout.key_at(tuple(stroke.points[-1]))
-            self._halo.cue(c.KeyTapped(key, {**layout.KEYS, **layout.SPECIALS}[key]))
-            if key == layout.ENTER:
-                self._chat.send()
-        elif found := self._scribe.decode(stroke.points, k=layout.MAX_ORBS):
-            self._chat.text = found[0].word
-            self._halo.cue(c.WordResolved(stroke.seq, found[0].word, tuple(found), stroke.points))
-            self._suggest_at = t + 700
+        self._pilot.see(Look(round(t), hand, 10.0))
 
 
 # -- the stage ----------------------------------------------------------------

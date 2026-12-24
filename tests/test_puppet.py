@@ -5,36 +5,49 @@ from keymouse.contracts import Pose
 from keymouse.reflex import poses
 from keymouse.tools import puppet
 
+ASPECT = 1 / puppet.ASPECT
 
+
+def flat(h):
+    return poses.flat(h.image, ASPECT)
+
+
+@pytest.mark.parametrize("pitch", [0, 30, 60])
 @pytest.mark.parametrize("pose", list(Pose))
-def test_every_pose_reads_as_itself_even_with_jitter(pose):
-    assert poses.pose(puppet.hand(pose).world) is pose
+def test_every_pose_reads_as_itself_even_with_jitter(pose, pitch):
+    assert poses.pose(puppet.hand(pose, pitch=pitch).world) is pose
     for seed in range(50):
-        assert poses.pose(puppet.hand(pose, jitter=0.02, seed=seed).world) is pose
+        assert poses.pose(puppet.hand(pose, pitch=pitch, jitter=0.02, seed=seed).world) is pose
 
 
 @pytest.mark.parametrize("pose", list(Pose))
-def test_the_open_pinch_point_lands_where_asked_and_the_palm_stays_there(pose):
-    h = puppet.hand(pose, at=(0.3, 0.7))
-    assert (h.image[4, :2] + h.image[8, :2]) / 2 == pytest.approx((0.3, 0.7), abs=1e-6)
-    for pinch in (0.6, 1.0):
-        closing = puppet.hand(pose, at=(0.3, 0.7), pinch=pinch)
-        palm = [0, 5, 9, 13, 17]
-        assert closing.image[palm] == pytest.approx(h.image[palm], abs=1e-6)
+def test_the_fingertip_lands_where_asked_and_the_palm_stays_there(pose):
+    h = puppet.hand(Pose.POINT, at=(0.3, 0.7))
+    assert h.image[8, :2] == pytest.approx((0.3, 0.7), abs=1e-6)
+    palm = [0, 5, 9, 13, 17]
+    for other in (dict(join=1.0), dict(tap=1.0)):
+        moved = puppet.hand(Pose.TWO, at=(0.3, 0.7), **other)
+        assert moved.image[palm] == pytest.approx(h.image[palm], abs=1e-6)
+    h = puppet.hand(pose)
     assert h.image.shape == h.world.shape == (21, 3)
     assert h.image.dtype == h.world.dtype == np.float32
 
 
-@pytest.mark.parametrize(("arg", "tip"), [("pinch", 8), ("pinch2", 12)])
-def test_pinching_closes_the_ratio_steadily(arg, tip):
-    ratios = [poses.pinch_ratio(puppet.hand(**{arg: u}).world, tip) for u in np.linspace(0, 1, 11)]
-    assert ratios[0] > 0.6
-    assert ratios[-1] == pytest.approx(0.1, abs=0.03)
-    assert ratios == sorted(ratios, reverse=True)
+def test_joining_closes_the_gap_steadily():
+    gaps = [poses.gap(flat(puppet.hand(Pose.TWO, join=u))) for u in np.linspace(0, 1, 11)]
+    assert gaps[0] > 0.45 and gaps[-1] == pytest.approx(0.2, abs=0.03)
+    assert gaps == sorted(gaps, reverse=True)
 
 
-def test_a_middle_pinch_leaves_the_index_alone():
-    assert poses.pinch_ratio(puppet.hand(pinch2=1.0).world, 8) > 0.6
+@pytest.mark.parametrize("pitch", [0, 25, 50, 70])
+def test_a_tap_lowers_the_fingertip_however_the_hand_is_held(pitch):
+    def lift(tap):
+        h = puppet.hand(tap=tap, pitch=pitch)
+        return poses.lift(flat(h), h.world)
+
+    heights = [lift(u) for u in np.linspace(0, 1, 6)]
+    assert heights == sorted(heights, reverse=True)
+    assert heights[0] - heights[-1] > 0.4
 
 
 def test_it_is_a_right_hand_in_a_mirrored_picture():

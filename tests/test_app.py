@@ -5,17 +5,14 @@ import threading
 
 import numpy as np
 import pytest
-from fakes import FakeGuard, FakeOracle, FakeSpellbook, FakeTouch
+from fakes import FakeTouch
 
 from keymouse import contracts as c
 from keymouse import layout
 from keymouse.app import Pilot
 from keymouse.eyes.landmarker import Look
-from keymouse.scribe.decoder import Scribe
-from keymouse.scribe.ledger import Ledger
 from keymouse.timing import Timings
 from keymouse.tools import puppet
-from keymouse.typist import Typist
 
 SCREEN = (1600, 900)
 
@@ -28,36 +25,30 @@ class FakeHalo:
         self.push, self.cue = self.frames.append, self.cues.append
 
 
-@pytest.fixture(scope="module")
-def scribe():
-    from keymouse import config
+class FakeFinder:
+    def __init__(self):
+        self.asked, self.cancelled = [], 0
 
-    return Scribe(config.load(config.Path("none")).scribe)
+    def find(self, near):
+        self.asked.append(near)
+
+    def cancel(self):
+        self.cancelled += 1
 
 
 class Rig:
-    def __init__(self, cfg, scribe):
+    def __init__(self, cfg, **how):
         self.cfg, self.halo, self.touch = cfg, FakeHalo(), FakeTouch()
         self.touch.armed = False
-        self.typist = Typist(
-            cfg,
-            touch=self.touch,
-            guard=FakeGuard(),
-            ledger=Ledger(),
-            make_scribe=lambda: scribe,
-            spellbook=FakeSpellbook(),
-            cue=self.halo.cue,
-        )
-        self.typist._scribe = scribe
-        self.typist.oracle = FakeOracle()
         self.pilot = Pilot(
             cfg,
             touch=self.touch,
             halo=self.halo,
-            typist=self.typist,
             timings=Timings(),
             looks=lambda *a: iter(()),
+            **how,
         )
+        self.pilot.finder = FakeFinder()
         self.t = 1000
 
     def show(self, seconds=0.0, frames=1, **hand):
@@ -66,8 +57,6 @@ class Rig:
             self.t += 33
             hf = puppet.hand(t_ms=self.t, **hand) if hand else None
             self.pilot.see(Look(self.t, hf, 20.0))
-            while not self.typist._inbox.empty():
-                self.typist.step(self.typist._inbox.get())
 
     def reach(self, u, v):
         """0..1 of the reach box -> image coordinates."""
@@ -87,75 +76,130 @@ class Rig:
         self.show(0.7, pose=c.Pose.SHAKA)
         assert self.pilot.reflex.mode is c.Mode.TYPE
 
-    def sweep(self, keys):
-        """Pinch on the first key, travel through the rest, let go."""
-        spots = [np.array(k if isinstance(k, tuple) else layout.KEYS[k]) for k in keys]
-        self.show(frames=12, at=self.key(spots[0]))
-        self.show(frames=5, at=self.key(spots[0]), pinch=1.0)
-        for a, b in zip(spots, spots[1:], strict=False):
-            for f in np.linspace(0, 1, 8)[1:]:
-                self.show(at=self.key(a + (b - a) * f), pinch=1.0)
-        self.show(frames=8, at=self.key(spots[-1]), pinch=1.0)
-        self.show(frames=6, at=self.key(spots[-1]))
+    def tap(self, *keys):
+        for k in keys:
+            at = self.key(layout.PAD[k])
+            self.show(frames=14, at=at)
+            for u in (0.3, 0.8, 0.8, 0.3):
+                self.show(at=at, tap=u)
+            self.show(frames=4, at=at)
+
+    def join(self, at, to=None, frames=5, pose=c.Pose.TWO):
+        """Fingers meet, perhaps travel, and part."""
+        two = dict(pose=pose)
+        for u in (0.0, 0.4, 0.8):
+            self.show(at=at, join=u, **two)
+        for u in np.linspace(0, 1, frames):
+            self.show(at=tuple(np.add(at, u * np.subtract(to or at, at))), join=1.0, **two)
+        self.show(frames=6, at=to or at, **two)
+
+    def said(self, kind):
+        return [x for x in self.halo.cues if isinstance(x, kind)]
 
 
 @pytest.fixture
-def rig(cfg, scribe):
-    return Rig(cfg, scribe)
+def rig(cfg):
+    return Rig(cfg)
 
 
 def test_asleep_does_nothing(rig):
     rig.show(0.5, at=rig.reach(0.5, 0.5))
-    rig.show(0.5, at=rig.reach(0.5, 0.5), pinch=1.0)
-    assert rig.touch.log == [] and not rig.touch.armed
+    rig.join(rig.reach(0.5, 0.5))
+    rig.tap("a")
+    assert rig.touch.log == [] and rig.touch.box == "" and not rig.touch.armed
 
 
 def test_wake_point_and_click(rig):
     rig.wake()
     rig.show(1.0, at=rig.reach(0.25, 0.75))
     assert rig.touch.at == pytest.approx((400, 675), abs=12)
-    rig.show(frames=5, at=rig.reach(0.25, 0.75), pinch=1.0)
-    rig.show(frames=5, at=rig.reach(0.25, 0.75))
+    rig.join(rig.reach(0.25, 0.75))
     (down, up) = rig.touch.log
     assert down[:2] == ("press", "left") and up[:2] == ("release", "left")
-    assert down[2:] == pytest.approx((400, 675), abs=20)
+    assert down[2:] == up[2:] == pytest.approx((400, 675), abs=60)
+    assert len(rig.said(c.Clicked)) == 1
 
 
-def test_the_show_types_hello_and_sends_it(rig):
+def test_three_fingers_press_the_right_button(rig):
+    rig.wake()
+    rig.join(rig.reach(0.5, 0.5), pose=c.Pose.THREE)
+    assert [x[:2] for x in rig.touch.log] == [("press", "right"), ("release", "right")]
+    assert [x.button for x in rig.said(c.Clicked)] == ["right"]
+
+
+def test_scrolling_never_clicks(rig):
+    rig.wake()
+    rig.join(rig.reach(0.5, 0.2), rig.reach(0.5, 0.8), frames=20)
+    assert {x[0] for x in rig.touch.log} == {"scroll"}
+    assert sum(x[1] for x in rig.touch.log) > 3
+
+
+def test_tapping_types_exactly_what_was_tapped(rig):
     rig.keyboard()
     at_rest = rig.touch.at
-    rig.sweep("helo")
-    assert rig.touch.box == "hello"
-    resolved = [x for x in rig.halo.cues if isinstance(x, c.WordResolved)]
-    assert [r.word for r in resolved] == ["hello"]
-    rig.sweep("there")
-    assert rig.touch.box == "hello there"
-    rig.sweep([layout.SPECIALS[layout.ENTER]])
-    assert rig.touch.sent == ["hello there"]
+    rig.tap(*"hello", layout.SPACE, *"42", layout.DELETE, layout.COMMA)
+    assert rig.touch.box == "hello 4,"
+    assert len(rig.said(c.KeyTapped)) == 10
+    rig.tap(layout.ENTER)
+    assert rig.touch.sent == ["hello 4,"]
     assert rig.touch.at == at_rest, "typing must leave the mouse alone"
     assert not [x for x in rig.touch.log if x[0] == "press"]
-    rig.show(0.9, pose=c.Pose.FIST)
+    rig.show(1.2, pose=c.Pose.FIST)
     assert rig.pilot.reflex.mode is c.Mode.ASLEEP and not rig.touch.armed
 
 
-def test_a_lost_hand_lets_go_of_a_drag_at_once(rig):
+def test_shift_is_for_one_character(rig):
+    rig.keyboard()
+    rig.tap(layout.SHIFT, "h", "i", layout.SHIFT, "2", layout.SHIFT, layout.SHIFT, "k")
+    assert rig.touch.box == "Hi@k"
+    assert [s.on for s in rig.said(c.Shifted)] == [True, False] * 3
+
+
+def test_a_blocked_window_is_mentioned(rig):
+    rig.keyboard()
+    rig.touch.blocked = True
+    rig.tap("a")
+    assert rig.said(c.Notice) and not rig.said(c.KeyTapped)
+
+
+def test_steps_switch_things_on_one_by_one(cfg):
+    did = {}
+    for step in (1, 2, 3):
+        rig = Rig(cfg, step=step)
+        rig.wake()
+        rig.join(rig.reach(0.5, 0.5))
+        rig.show(0.7, pose=c.Pose.SHAKA)
+        rig.tap("a")
+        did[step] = (bool(rig.touch.at), rig.touch.box, len(rig.said(c.Clicked)))
+    assert did == {1: (True, "", 0), 2: (True, "a", 0), 3: (True, "a", 1)}
+
+
+def test_thumbs_up_looks_for_a_text_box_and_the_answer_opens_the_keyboard(rig):
     rig.wake()
-    rig.show(0.5, at=rig.reach(0.4, 0.4))
-    rig.show(frames=5, at=rig.reach(0.4, 0.4), pinch=1.0)
-    rig.show(frames=5, at=rig.reach(0.6, 0.6), pinch=1.0)
-    assert rig.touch.held == {"left"}
+    rig.show(0.8, at=rig.reach(0.5, 0.5))
+    rig.show(0.8, pose=c.Pose.THUMB_UP)
+    assert len(rig.pilot.finder.asked) == 1 and rig.pilot.reflex.mode is c.Mode.POINT
+    rig.pilot.command("show", "box")
     rig.show()
-    assert rig.touch.held == set()
+    assert rig.pilot.reflex.mode is c.Mode.TYPE
+
+
+def test_voice_brings_the_keyboard_even_from_sleep(rig):
+    rig.pilot.command("show", "voice")
+    rig.show()
+    assert rig.pilot.reflex.mode is c.Mode.TYPE and rig.touch.armed
+    rig.pilot.command("hide", "voice")
+    rig.show()
+    assert rig.pilot.reflex.mode is c.Mode.POINT
 
 
 def test_kill_switch_wins_and_a_palm_brings_it_back(rig):
     rig.wake()
-    rig.show(0.5, at=rig.reach(0.4, 0.4))
-    rig.show(frames=5, at=rig.reach(0.4, 0.4), pinch=1.0)
+    rig.pilot.command("show", "box")  # said before the kill, so void after it
     rig.pilot.kill()
-    assert rig.touch.held == set() and not rig.touch.armed
-    rig.show(frames=5, at=rig.reach(0.4, 0.4), pinch=1.0)
-    assert rig.touch.held == set() and rig.pilot.reflex.mode is c.Mode.ASLEEP
+    assert not rig.touch.armed and rig.pilot.finder.cancelled
+    rig.join(rig.reach(0.4, 0.4))
+    assert rig.touch.log == [] and rig.pilot.reflex.mode is c.Mode.ASLEEP
     rig.show(0.3, at=rig.reach(0.4, 0.4))
     rig.wake()
 

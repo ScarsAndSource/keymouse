@@ -13,28 +13,46 @@ x = [0.2, 0.8]
 y = [0.2, 0.7]
 
 [pointer]
-min_cutoff = 1.0         # lower: steadier at rest
-beta = 0.007             # higher: less lag on fast moves
-rewind_ms = 120          # click where you were this long ago
-history_ms = 200
-drag_px = 24             # move this far while pinched and it becomes a drag
+min_cutoff = 0.8         # lower: steadier at rest
+beta = 0.005             # higher: less lag on fast moves
+steady_px = 8            # the cursor ignores movements smaller than this
+rewind_ms = 400          # a click may look this far back for the moment the fingers began to join
 clutch_px = 240          # after a clutch, this much travel re-aligns hand and cursor
 
-[pinch]
-close = 0.25
-release = 0.40
+[tap]                    # the index finger dips and comes back; lengths in palm lengths
+press = 0.15             # how far the fingertip must dip
+rebound = 0.4            # share of the dip it must come back
+max_ms = 450             # slower than this and it was no tap
+gap_ms = 100             # pause after a tap in which nothing counts
+
+[join]                   # index and middle fingertip together; lengths in palm lengths
+close = 0.28             # nearer than this is joined
+release = 0.38           # further than this is apart
 frames = 2
+move = 0.18              # the hand moved this far while joined: a scroll, no longer a click
+click_ms = 800           # joined longer than this without moving is neither
 
 [scroll]
-notches_per_screen = 24  # moving two fingers across the whole reach box
-dead_px = 6
+notches_per_palm = 8     # moving the hand by its own length, wrist to knuckles
+natural = true           # the page follows the hand, like on a phone; false turns it around
 
 [hold_ms]
 wake = 600
-sleep = 600
+sleep = 800
 keyboard = 400
-accept = 300
-lost = 3000              # no hand this long: asleep
+find = 500               # thumbs up: find a text box
+lost = 8000              # no hand this long: asleep
+
+[swipe]                  # open palm: up brings the keyboard, down puts it away
+travel = 1.3             # palm lengths
+max_ms = 400
+
+[voice]
+enabled = true           # listens for the two lists below, offline, on this computer
+show = ["virtual keyboard", "open keyboard"]
+hide = ["close keyboard", "hide keyboard"]
+
+# --- [scribe], [oracle], [spells] and [spell_match] are parked: the app does not use them yet ---
 
 [scribe]
 points = 32

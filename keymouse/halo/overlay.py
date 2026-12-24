@@ -18,10 +18,10 @@ from keymouse import layout
 from keymouse.config import Config
 from keymouse.eyes.camera import now_ms
 from keymouse.halo.effects import Bloom, Comet, Resolve, Sigil, Sparks
-from keymouse.halo.hand import INDEX, THUMB, Ghost, Pulse, Ring
+from keymouse.halo.hand import INDEX, Ghost, Outline, Pulse, Ring
 from keymouse.halo.keys import Keyboard, Murmur, Orbs, Whisper
 from keymouse.halo.sound import Chimes
-from keymouse.halo.theme import EMBER, FROST, SCRIM, clamp
+from keymouse.halo.theme import AURUM, FROST, SCRIM, clamp
 
 GLIDE_MS = 70.0  # the hand travels instead of jumping when its anchor changes meaning
 
@@ -270,6 +270,8 @@ class Halo(QWidget):
         self._murmur: Murmur | None = None
         self._passing: list = []
         self._mode = c.Mode.ASLEEP
+        self._key: str | None = None
+        self._next_top = False  # where the keyboard will hang when it comes next
         self._glide = 0.0
         self._scene = Scene(dpr)
         self._keys.bake()
@@ -290,6 +292,9 @@ class Halo(QWidget):
     def _change_mode(self, new: c.Mode, now: float) -> None:
         old, self._mode = self._mode, new
         self._glide = GLIDE_MS
+        if new is c.Mode.TYPE:
+            self._hang(self._next_top)
+            self._next_top = False
         self._keys.show(new is c.Mode.TYPE, self._ghost.palm(now), now)
         if old is c.Mode.TYPE:
             self._comet.spend()
@@ -316,20 +321,14 @@ class Halo(QWidget):
 
         ring.charge(f.hold if hand is not None else None, now)
         if awake and at is not None:
-            deleting = typing and (f.pinch2_down or f.pinch2 > f.pinch)
             ring.aim(at, now, glide)
-            ring.squeeze(
-                max(f.pinch, f.pinch2),
-                f.pinch_down or f.pinch2_down,
-                EMBER if deleting else FROST,
-                now,
-            )
+            ring.squeeze(f.squeeze, f.down, AURUM if f.scrolling else FROST, now)
             ring.show(0.0 if hand is None else 0.45 if f.parked else 1.0, now)
         elif awake:
             ring.show(0.0, now)
 
         if hand is not None and at is not None and (awake or assembling):
-            ghost.see(hand, at, max(f.pinch, f.pinch2), now, glide)
+            ghost.see(hand, at, f.squeeze, now, glide)
             # Asleep it only gets most of the way there: waking up snaps the rest into place.
             ghost.assemble(1.0 if awake else 0.08 + 0.72 * f.hold[1], now)
             ghost.show(0.9 if f.hold else 0.25 if f.parked else 0.7 if typing else 0.9, now)
@@ -338,20 +337,21 @@ class Halo(QWidget):
         else:
             ghost.assemble(0.0, now)
 
+        self._key = f.key if typing else None
         if typing:
             self._keys.sweep(self._comet.feed(f.stroke, now), now)
             if self._orbs:
                 self._orbs.approach(f.pen, now)
 
     def _pointer(self, f: c.HudFrame, hand) -> tuple[float, float] | None:
-        """Where the point between thumb and index belongs, in logical pixels."""
+        """Where the tip of the index finger belongs, in logical pixels."""
         spot = None
         if f.mode is c.Mode.POINT and f.cursor is not None:
             spot = f.cursor[0] / self._dpr, f.cursor[1] / self._dpr
         elif f.mode is c.Mode.TYPE and f.pen is not None:
             spot = self.board.to_screen(f.pen)
         elif hand is not None:  # nothing is pointed at yet: where the cursor would start
-            x, y = (hand[THUMB, :2] + hand[INDEX, :2]) / 2
+            x, y = hand[INDEX, :2]
             (left, right), (top, bottom) = self._cfg.reach.x, self._cfg.reach.y
             spot = (
                 clamp((float(x) - left) / (right - left)) * self.width(),
@@ -372,7 +372,8 @@ class Halo(QWidget):
     def _say(self, text: str, now: float) -> None:
         at = self.width() / 2, self.height() * 0.88
         if self._mode is c.Mode.TYPE:
-            at = self.board.to_screen((4.5, layout.SUGGEST_ROW - 0.85))
+            hangs_high = self.board != self._board_at(False)
+            at = self.board.to_screen((4.5, 4.6 if hangs_high else layout.SUGGEST_ROW - 0.5))
         self._murmur = Murmur(text, at, self.width() * 0.8, self.board.pitch, self._dpr, now)
 
     def _perform(self, cue: c.Cue, now: float) -> None:
@@ -419,9 +420,39 @@ class Halo(QWidget):
                 if (trail := self._on_screen(path)) is not None:
                     self._passing.append(Sigil(trail, name is not None, dpr, now))
                 self._chimes.play("spell" if name else "delete")
-            case c.Clicked(x, y, _):
+            case c.Clicked(x, y, button):
                 self._passing.append(Pulse(x / dpr, y / dpr, now))
+                if button == "right":  # two rings, one after the other
+                    self._passing.append(Pulse(x / dpr, y / dpr, now + 90))
                 self._chimes.play("tap")
+            case c.Shifted(on):
+                self._keys.shift(on)
+            case c.BoxFound():
+                self._found(cue, now)
+
+    def _found(self, box: c.BoxFound, now: float) -> None:
+        """Show the text box, and keep the keyboard from hanging in front of it."""
+        dpr = self._dpr
+        left, top = box.left / dpr, box.top / dpr
+        right, bottom = left + box.width / dpr, top + box.height / dpr
+        self._passing.append(Outline(left, top, right, bottom, now))
+        _, usual = self._board_at(False).to_screen((0, -1.6))
+        tall = bottom - top > self.height() * 0.45  # a whole page: no side is free
+        high = bottom > usual and not tall
+        if self._mode is c.Mode.TYPE:
+            self._hang(high)
+        else:
+            self._next_top = high
+
+    def _board_at(self, top: bool) -> layout.Board:
+        size, scale = (self.width(), self.height()), self._cfg.halo.keyboard_scale
+        return layout.Board.for_screen(*size, scale, top)
+
+    def _hang(self, top: bool) -> None:
+        board = self._board_at(top)
+        if board != self.board:
+            self.board = self._comet.board = self._whisper.board = board
+            self._keys.move(board)
 
     def _on_screen(self, path: np.ndarray) -> np.ndarray | None:
         """A sweep in logical pixels, or None when there is nothing to draw."""
@@ -490,7 +521,7 @@ class Halo(QWidget):
         palm = self._ghost.palm(now)
         pen = self._ring.at(now) if self._mode is c.Mode.TYPE else None
         self._keys.follow(palm)
-        self._keys.draw(scene, now, None if pen is None else self.board.to_keys(pen))
+        self._keys.draw(scene, now, None if pen is None else self.board.to_keys(pen), self._key)
         for orbs in (*self._leaving, self._orbs):
             if orbs:
                 orbs.draw(scene, now)

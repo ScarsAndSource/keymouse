@@ -1,6 +1,8 @@
-"""What the hand is doing, from world landmarks. Distances only, so it works at any angle and size.
+"""What the hand is doing, from its landmarks.
 
-`w` is the 21 world points: an array, or the same thing as nested lists, which is faster.
+`w` is the 21 world points: an array, or the same thing as nested lists, which is faster. Poses use
+distances only, so they work at any angle and size. `p` is the 21 image points with both axes in
+frame heights, see flat(). Lengths come out in palm lengths.
 """
 
 from math import dist, inf
@@ -8,7 +10,8 @@ from math import dist, inf
 from keymouse.contracts import Pose
 
 STRETCH = 1.15  # a finger is out when its tip is this much further from the wrist than its joint
-NEAR = 0.6  # pinch ratio below which thumb and finger are visibly on their way to each other
+FORWARD = 0.5  # what a fingertip coming towards the camera adds to a dip, next to going down
+THUMB_ABOVE = 0.2  # palm lengths by which a raised thumb tops the rest of the hand
 
 _TABLE = {  # thumb, index, middle, ring, little
     (1, 1, 1, 1, 1): Pose.PALM,
@@ -17,24 +20,57 @@ _TABLE = {  # thumb, index, middle, ring, little
     (1, 0, 0, 0, 0): Pose.THUMB_UP,
     (0, 1, 1, 0, 0): Pose.TWO,
     (1, 1, 1, 0, 0): Pose.TWO,
+    (0, 1, 1, 1, 0): Pose.THREE,
+    (1, 1, 1, 1, 0): Pose.THREE,
 }
 
 
-def pinch_ratio(w, tip: int = 8) -> float:
-    """Thumb tip to finger tip, in palm lengths."""
-    palm = dist(w[0], w[9])
-    return dist(w[4], w[tip]) / palm if palm > 0 else inf
+def flat(image, aspect: float) -> list[tuple[float, float]]:
+    """Image points in frame heights, so that a length means the same in every direction."""
+    return [(x * aspect, y) for x, y, _ in image.tolist()]
+
+
+def size(p) -> float:
+    """Palm length. Knuckle width stands in when the palm is tilted away from the camera."""
+    return max(dist(p[0], p[9]), 1.2 * dist(p[5], p[17]))
+
+
+def gap(p) -> float:
+    """Between the tips of index and middle finger."""
+    palm = size(p)
+    return dist(p[8], p[12]) / palm if palm > 0 else inf
+
+
+def lift(p, w, tip: int = 8, knuckle: int = 5) -> float:
+    """How high a fingertip stands over its own knuckle. A tap is a short dip of this.
+
+    Measured from the knuckle, so moving the whole hand changes nothing. With the hand upright a
+    tapping finger comes towards the camera more than it goes down, so depth counts as well.
+    """
+    palm, deep = size(p), dist(w[0], w[9])
+    if palm <= 0 or deep <= 0:
+        return 0.0
+    return (p[knuckle][1] - p[tip][1]) / palm - FORWARD * (w[knuckle][2] - w[tip][2]) / deep
 
 
 def reaching(w, tip: int = 8, knuckle: int = 5, stretch: float = STRETCH) -> bool:
-    """Is the finger out in front of its knuckle? In a fist it is not, however close the thumb."""
+    """Is the finger out in front of its knuckle, straight or bent? In a fist it is not."""
     return dist(w[tip], w[0]) > stretch * dist(w[knuckle], w[0])
+
+
+def out(w, tip: int) -> bool:
+    """Is the finger straight?"""
+    return dist(w[tip], w[0]) > STRETCH * dist(w[tip - 2], w[0])
 
 
 def pose(w) -> Pose:
     thumb = dist(w[4], w[17]) > 1.1 * dist(w[3], w[17])
-    index, *others = (dist(w[t], w[0]) > STRETCH * dist(w[t - 2], w[0]) for t in (8, 12, 16, 20))
-    if not index and reaching(w):
-        # Half bent: on its way to the thumb, or to a fist. Neither is a fist yet.
-        return Pose.POINT if pinch_ratio(w) < NEAR else Pose.OTHER
+    # A relaxed pointing finger is bent. It points all the same.
+    index = out(w, 8) or reaching(w)
+    others = (out(w, 12), out(w, 16), out(w, 20))
     return _TABLE.get((thumb, index, *others), Pose.POINT if index else Pose.OTHER)
+
+
+def thumb_is_up(p) -> bool:
+    """The thumb tops everything else. Tells a thumbs up from a fist with a loose thumb."""
+    return p[4][1] < min(y for i, (_, y) in enumerate(p) if i not in (3, 4)) - THUMB_ABOVE * size(p)

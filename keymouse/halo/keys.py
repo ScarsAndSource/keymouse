@@ -10,7 +10,7 @@ from keymouse import layout
 from keymouse.halo import theme
 from keymouse.halo.theme import AURUM, EMBER, FROST, SCRIM, Follow, Ramp, clamp, settle, smooth
 
-HOMES = {**layout.KEYS, **layout.SPECIALS}
+HOMES = layout.PAD
 NAMES = list(HOMES)
 SPOTS = np.array([HOMES[n] for n in NAMES])
 
@@ -50,6 +50,9 @@ def glyph(name: str, pitch: float) -> QPainterPath:
     u, thin = pitch, max(1.4, pitch * 0.021)
     if name == layout.STAR:
         return _spark(u * 0.23)
+    if name == layout.SHIFT:
+        roof = [(-0.2 * u, 0.0), (0, -0.2 * u), (0.2 * u, 0.0)]
+        return _hairline(thin, roof, [(0, -0.18 * u), (0, 0.17 * u)])
     if name == layout.SPACE:
         half = layout.SPACE_HALF_WIDTH * u * 0.92
         return _hairline(thin, [(-half, 0), (half, 0)])
@@ -64,9 +67,12 @@ def glyph(name: str, pitch: float) -> QPainterPath:
     return theme.text_path(name, theme.KEY, u * KEY_PX)
 
 
-def _cloud(board: layout.Board, dpr: float) -> tuple[QPixmap, float, float]:
+CLOUD_AT = (4.5, 1.0)  # its middle, in key space
+
+
+def _cloud(board: layout.Board, dpr: float) -> QPixmap:
     """One soft shade shaped like the keyboard itself, so letters read on a white window."""
-    left, top, right, bottom = -1.7, -1.3, 10.7, 4.3
+    left, top, right, bottom = -1.7, -2.3, 10.7, 4.3
     unit = board.pitch * dpr
     w, h = round((right - left) * unit), round((bottom - top) * unit)
     x = np.linspace(left, right, w, dtype=np.float32)
@@ -78,19 +84,24 @@ def _cloud(board: layout.Board, dpr: float) -> tuple[QPixmap, float, float]:
         field += np.outer(np.exp(-((y - ky) ** 2) / 0.34), np.exp(-(dx**2) / 0.50))
     # Reaches zero before the edge of the sprite, or its outline would show on white.
     a = np.clip(1 - np.exp(-1.5 * field) - 0.02, 0, None)[..., None] * theme.SCRIM_MAX
-    pix = theme.to_pixmap(np.concatenate([theme.rgb(SCRIM) * a, a], axis=2))
-    return pix, *board.to_screen(((left + right) / 2, (top + bottom) / 2))
+    return theme.to_pixmap(np.concatenate([theme.rgb(SCRIM) * a, a], axis=2))
 
 
 class Keyboard:
     """Letters hanging in the air. They come out of the palm and go back into it."""
 
     def __init__(self, board: layout.Board, dpr: float):
-        self.board, self.dpr = board, dpr
+        self.dpr = dpr
         self._open = Ramp()  # in milliseconds of flight, for the last letter to arrive
+        self._shifted = False
         self._warm = np.full(len(NAMES), -math.inf)  # when a sweep last went through
-        self._homes = np.array([board.to_screen(s) for s in SPOTS])
         self._from = np.array(board.to_screen((4.5, 3.0)))
+        self.move(board)
+
+    def move(self, board: layout.Board) -> None:
+        """Hang the same letters somewhere else. The size must stay: they are baked."""
+        self.board = board
+        self._homes = np.array([board.to_screen(s) for s in SPOTS])
 
     def bake(self) -> None:
         """Do this ahead of time: it takes a tenth of a second."""
@@ -137,30 +148,39 @@ class Keyboard:
     def tap(self, key: str, now: float) -> None:
         self._warm[NAMES.index(key)] = now
 
+    def shift(self, on: bool) -> None:
+        self._shifted = on
+
     def cool(self) -> None:
         self._warm[:] = -math.inf
+        self._shifted = False
 
     def moving(self, now: float) -> bool:
         lit = self._open.at(now) > 0 and now - self._warm.max() < 1800
         return self._open.moving(now) or bool(lit)
 
-    def draw(self, scene, now: float, pen) -> None:
+    def draw(self, scene, now: float, pen, on: str | None = None) -> None:
+        """on: the key a tap would type. It must stand out from its neighbours at a glance."""
         clock = self._open.at(now)
         if clock <= 0:
             return
-        cloud, x, y = self._cloud
+        x, y = self.board.to_screen(CLOUD_AT)
         full = STAGGER_MS * (len(NAMES) - 1) + FLIGHT_MS
-        scene.sprite(cloud, x, y, float(smooth(clock / full * 1.4)), snap=True)
+        scene.sprite(self._cloud, x, y, float(smooth(clock / full * 1.4)), snap=True)
         near = np.zeros(len(NAMES))
         if pen is not None:
-            near = np.exp(-((np.hypot(*(SPOTS - np.asarray(pen)).T) / 0.95) ** 2))
+            near = 0.35 * np.exp(-((np.hypot(*(SPOTS - np.asarray(pen)).T) / 0.95) ** 2))
+        if on is not None:
+            near[NAMES.index(on)] = 1.0
         gold = np.exp(-(now - self._warm) / 420)
+        if self._shifted:
+            gold[NAMES.index(layout.SHIFT)] = 1.0
         for i, (base, lit, hot) in enumerate(self._ink):
             t = clamp((clock - self._delay[i]) / FLIGHT_MS)
             if t <= 0:
                 continue
             x, y = self._homes[i]
-            scale = 1.0
+            scale = 1.18 if NAMES[i] == on else 1.0
             if t < 1:
                 k = settle(t)
                 way = self._homes[i] - self._from

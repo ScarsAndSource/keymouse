@@ -137,6 +137,9 @@ ALL_CUES = [
     c.SpellCast(None, sweep("qwedsa")),
     c.SpellCast(None),
     c.Clicked(300, 200, "left"),
+    c.Shifted(True),
+    c.BoxFound(100, 600, 500, 40),
+    c.Shifted(False),
 ]
 
 
@@ -258,7 +261,7 @@ def test_repainting_only_what_changed_leaves_no_ghosts(qt, cfg, dpr):
     steps = [pointing(hold=(c.Pose.SHAKA, i / 6)) for i in range(6)]
     steps += [typing(pen=(4.5 + i / 9, 1.0)) for i in range(24)]
     steps += [
-        typing(pen=tuple(stroke[i]), stroke=stroke[: i + 1], pinch=1.0, pinch_down=True)
+        typing(pen=tuple(stroke[i]), stroke=stroke[: i + 1], squeeze=1.0, down=True)
         for i in range(0, len(stroke), 2)
     ]
     steps += [typing()] * 10 + [{"mode": c.Mode.ASLEEP, "hand": hand(c.Pose.FIST)}] * 6
@@ -292,12 +295,9 @@ def test_colour_never_exceeds_alpha(rig):
 def test_the_scrim_stays_under_its_limit(rig):
     """Where there is no letter, no more than 45 % of the window behind is taken away."""
     rig.play(1500, **typing(pen=(0.0, 3.0)))
-    rig.cue(resolved("i", ()), c.Suggested("a"))
-    rig.now += 5000
     alpha = rig.pixels()[..., 3] / 255
     board = rig.halo.board
-    empty = [(x, y) for y in np.arange(-2.4, -0.35, 0.05) for x in range(9)]
-    empty += [(x, y + 0.5) for y in range(3) for x in range(1, 9)]
+    empty = [(x + 0.5, y + 0.5) for y in range(-2, 3) for x in range(9)]
     seen = [alpha[round(y), round(x)] for x, y in map(board.to_screen, empty)]
     assert 0.2 < max(seen) <= theme.SCRIM_MAX + 0.01
 
@@ -333,13 +333,64 @@ def test_ring_sits_on_the_physical_cursor(qt, cfg):
     assert rig.halo._ring.at(rig.now) == pytest.approx(rig.halo.board.to_screen((3, 1)), abs=0.1)
 
 
-def test_a_pinch_closes_the_fingers_and_leaves_the_palm(rig):
-    rig.play(900, **pointing())
+@pytest.mark.parametrize(("pose", "how"), [(c.Pose.TWO, "join"), (c.Pose.POINT, "tap")])
+def test_joining_and_tapping_move_the_fingers_and_leave_the_palm(rig, pose, how):
+    rig.play(900, **pointing(hand=hand(pose), pose=pose))
     before = rig.halo._ghost.palm(rig.now)
-    for pinch in (0.3, 0.6, 0.9, 1.0, 1.0, 1.0):
-        rig.push(**pointing(hand=hand(pinch=pinch), pinch=pinch, pinch_down=pinch == 1))
+    for u in (0.3, 0.6, 0.9, 1.0, 1.0, 1.0):
+        rig.push(**pointing(hand=hand(pose, **{how: u}), pose=pose, squeeze=u, down=u == 1))
         rig.now += FRAME
-    assert math.dist(before, rig.halo._ghost.palm(rig.now)) < 8
+    assert math.dist(before, rig.halo._ghost.palm(rig.now)) < 12
+    tip = rig.halo._ghost._joints.at(rig.now)[8] + rig.halo._ghost.palm(rig.now)
+    if how == "tap":
+        assert tip[1] > 300 + 20  # you see it dip below the cursor
+
+
+def test_the_tip_of_the_index_finger_is_the_cursor(rig):
+    rig.play(900, **pointing(cursor=(500, 250)))
+    ghost = rig.halo._ghost
+    tip = ghost._joints.at(rig.now)[8] + ghost.palm(rig.now)
+    assert tip == pytest.approx((500, 250), abs=2)
+
+
+def test_the_key_you_would_type_stands_out(rig):
+    rig.play(1500, **typing(pen=(4.5, 1.0), key=None))
+
+    def light(key):
+        x, y = map(round, rig.halo.board.to_screen(layout.PAD[key]))
+        return rig.pixels()[y - 20 : y + 20, x - 20 : x + 20, :3].sum()
+
+    before = {k: light(k) for k in "gh"}
+    rig.push(**typing(pen=(4.5, 1.0), key="g"))
+    assert light("g") > 1.3 * before["g"] and light("h") == pytest.approx(before["h"], rel=0.02)
+
+
+def test_the_keyboard_makes_room_for_a_text_box_at_the_bottom(rig):
+    low = rig.halo.board
+    rig.play(300, **pointing())
+    rig.cue(c.BoxFound(200, 640, 600, 40))
+    rig.play(900, **typing())
+    high = rig.halo.board
+    assert high.to_screen((0, 3.6))[1] < 640 and high.to_screen((0, -1.6))[1] >= 0
+    assert high.pitch == low.pitch and rig.pixels().any()
+    rig.play(600, **pointing())
+    rig.play(600, **typing())  # next time it is back in its usual place
+    assert rig.halo.board == low
+    for box in (c.BoxFound(200, 40, 600, 40), c.BoxFound(0, 0, 1280, 700)):  # above, whole page
+        rig.cue(box)
+        assert rig.halo.board == low
+
+
+def test_shift_stays_lit_until_it_is_used(rig):
+    rig.play(1500, **typing())
+    rig.cue(c.Shifted(True))
+    assert rig.halo._keys._shifted
+    rig.play(3000, **typing())
+    x, y = map(round, rig.halo.board.to_screen(layout.PAD[layout.SHIFT]))
+    lit = rig.pixels()[y - 20 : y + 20, x - 20 : x + 20, :3].sum()
+    rig.cue(c.Shifted(False))
+    rig.play(100, **typing())
+    assert rig.pixels()[y - 20 : y + 20, x - 20 : x + 20, :3].sum() < lit
 
 
 def test_ghost_hand_has_the_configured_height_whatever_its_distance(rig, cfg):
@@ -398,8 +449,8 @@ def test_missing_and_broken_hands(rig):
             assert np.isfinite([m[:4] for m in rig.halo._scene.marks]).all()
     rig.push(**pointing(cursor=(math.nan, 1)))
     rig.push(**typing(pen=None))
-    rig.push(**typing(stroke=np.zeros((1, 2)), pinch_down=True))
-    rig.push(**typing(stroke=np.zeros((9, 2)), pinch_down=True))
+    rig.push(**typing(stroke=np.zeros((1, 2)), down=True))
+    rig.push(**typing(stroke=np.zeros((9, 2)), down=True))
     rig.cue(c.WordResolved(3, "a", ranked("a"), np.zeros((0, 2))))
     rig.cue(c.WordResolved(4, "a", ranked("a"), np.full((5, 2), math.nan)))
     rig.pixels()
@@ -479,12 +530,12 @@ def test_the_trail_lands_on_the_letters_of_the_word(rig):
 def test_the_comet_waits_for_its_word_and_gives_way(rig):
     stroke = sweep("helo")
     rig.play(900, **typing())
-    rig.push(**typing(stroke=stroke, pinch_down=True, pen=tuple(stroke[-1])))
+    rig.push(**typing(stroke=stroke, down=True, pen=tuple(stroke[-1])))
     rig.push(**typing())
     assert rig.halo._comet.moving(rig.now)  # let go, not yet understood: still there
     rig.cue(resolved())
     assert not rig.halo._comet.moving(rig.now)
-    rig.push(**typing(stroke=stroke[:3], pinch_down=True))
+    rig.push(**typing(stroke=stroke[:3], down=True))
     assert rig.halo._comet.moving(rig.now)  # and the next sweep is a new one
 
 
@@ -493,3 +544,20 @@ def test_leaving_the_keyboard_takes_the_words_along(rig):
     rig.cue(resolved(), c.Suggested("from thin air"))
     rig.play(1500, **pointing())
     assert rig.halo._orbs is None and rig.halo._whisper._seen.at(rig.now) == 0
+
+
+def test_a_right_click_sends_out_a_second_ring_a_moment_later(cfg, qt):
+    def frames(button):
+        rig = Rig(cfg)
+        rig.play(900, **pointing())
+        rig.cue(c.Clicked(300, 200, button))
+        out = []
+        for _ in range(12):
+            out.append(rig.pixels()[150:250, 250:350].sum())
+            rig.now += FRAME
+        return out
+
+    left, right = frames("left"), frames("right")
+    assert right[:3] == left[:3]  # up to 66 ms: the same single ring
+    assert right[5] > left[5]
+    assert right[-1] == left[-1]  # and nothing stays behind
