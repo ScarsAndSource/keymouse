@@ -10,7 +10,8 @@ from fakes import FakeSpeller, FakeTouch
 from keymouse import app, layout
 from keymouse.contracts import Pose
 from keymouse.eyes.landmarker import Look
-from keymouse.reflex.keyboard import keyboard_box
+from keymouse.reflex import poses
+from keymouse.reflex.reach import keyboard_box
 from keymouse.tools import puppet
 
 
@@ -40,7 +41,9 @@ class Finder(Closable):
 def performance(cfg, asleep, stop, both):
     """Wake, bring the keys, tap h-e-l-o, space and enter, sleep, then quit from outside."""
     left, top, right, bottom = layout.REACH
-    (x0, x1), (y0, y1) = keyboard_box(cfg).x, cfg.reach.y
+    palm = poses.size(poses.flat(puppet.hand().image, 1 / puppet.ASPECT))
+    box = keyboard_box(cfg, palm)  # it is fitted to the hand
+    (x0, x1), (y0, y1) = box.x, box.y
 
     def key(p):
         u, v = (p[0] - left) / (right - left), (p[1] - top) / (bottom - top)

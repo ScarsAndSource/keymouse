@@ -289,3 +289,78 @@ class Pulse:
             return
         x, y = self._at
         scene.arcs(x, y, 8 + 20 * theme.ease_out(u), [(0, TURN)], FROST, 1.6 - u, (1 - u) ** 1.5)
+
+
+def _arrow(scene, tip, way: tuple[float, float], size: float, ink: QColor, alpha: float) -> None:
+    """A chevron with its point at `tip`, pointing along `way` (a unit vector)."""
+    (x, y), (dx, dy) = tip, way
+    back = x - dx * size, y - dy * size
+    wings = [(back[0] - dy * size * k, back[1] + dx * size * k) for k in (1.1, -1.1)]
+    scene.lines([(x, y, *wing) for wing in wings], ink, 2.0, alpha)
+
+
+class Push:
+    """Scrolling: chevrons over or under the ring, more of them the faster it runs."""
+
+    def __init__(self):
+        self._push = Follow()
+
+    def set(self, push: float, now: float) -> None:
+        if not math.isfinite(push):
+            push = 0.0
+        self._push.aim([max(-1.0, min(1.0, push))], now)
+
+    def moving(self, now: float) -> bool:
+        return self._push.moving(now)
+
+    def draw(self, scene, now: float, ring) -> None:
+        if self._push.goal is None or ring is None:
+            return
+        push = float(self._push.at(now)[0])
+        way = -1.0 if push > 0 else 1.0
+        for i in range(3):
+            strength = clamp(abs(push) * 3.2 - i + 0.2)
+            if abs(push) > 0.01 and strength > 0:
+                tip = float(ring[0]), float(ring[1]) + way * (32 + 9 * i)
+                _arrow(scene, tip, (0.0, way), 6.0, AURUM, 0.95 * strength)
+
+
+class Edge:
+    """The hand is about to leave the camera's picture: a light on that side, and the way back."""
+
+    # The light's place as a share of the screen, and the way back into the picture.
+    SIDES = {
+        "left": ((0.0, 0.5), (1.0, 0.0)),
+        "right": ((1.0, 0.5), (-1.0, 0.0)),
+        "top": ((0.5, 0.0), (0.0, 1.0)),
+        "bottom": ((0.5, 1.0), (0.0, -1.0)),
+    }
+
+    def __init__(self, size: tuple[float, float], dpr: float):
+        self._size, self.dpr = size, dpr
+        self._side: str | None = None
+        self._seen = Ramp()
+
+    def set(self, side: str | None, now: float) -> None:
+        if side in self.SIDES:
+            self._side = side
+            self._seen.to(1.0, 160, now)
+        else:
+            self._seen.to(0.0, 320, now)
+
+    def moving(self, now: float) -> bool:
+        return self._seen.moving(now)
+
+    def draw(self, scene, now: float) -> None:
+        seen = self._seen.at(now)
+        if seen <= 0 or self._side is None:
+            return
+        (u, v), (dx, dy) = self.SIDES[self._side]
+        x, y = u * self._size[0], v * self._size[1]
+        glow = theme.glow(AURUM, 44, self.dpr)
+        for k in range(-3, 4):  # along the edge, brightest in the middle
+            along = x + dy * k * 62, y + dx * k * 62
+            scene.sprite(glow, *along, seen * (0.75 - 0.17 * abs(k)), add=True)
+        for i in range(2):
+            _arrow(scene, (x + dx * (34 + 14 * i), y + dy * (34 + 14 * i)), (dx, dy), 10.0, AURUM,
+                   seen * (0.95 - 0.35 * i))  # fmt: skip

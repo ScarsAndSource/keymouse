@@ -11,12 +11,14 @@ from keymouse import contracts as c
 from keymouse import layout
 from keymouse.app import Pilot
 from keymouse.eyes.landmarker import Look
-from keymouse.reflex.keyboard import keyboard_box
+from keymouse.reflex import poses
+from keymouse.reflex.reach import keyboard_box, pointing_box
 from keymouse.timing import Timings
 from keymouse.tools import puppet
 from keymouse.writer import Writer
 
 SCREEN = (1600, 900)
+PALM = poses.size(poses.flat(puppet.hand().image, 1 / puppet.ASPECT))
 
 
 class FakeHalo:
@@ -73,12 +75,14 @@ class Rig:
 
     def reach(self, u, v):
         """0..1 of the reach box -> image coordinates."""
-        (x0, x1), (y0, y1) = self.cfg.reach.x, self.cfg.reach.y
+        box = pointing_box(self.cfg)
+        (x0, x1), (y0, y1) = box.x, box.y
         return x0 + u * (x1 - x0), y0 + v * (y1 - y0)
 
     def key(self, p):
         left, top, right, bottom = layout.REACH
-        (x0, x1), (y0, y1) = keyboard_box(self.cfg).x, self.cfg.reach.y
+        box = keyboard_box(self.cfg, PALM)
+        (x0, x1), (y0, y1) = box.x, box.y
         u, v = (p[0] - left) / (right - left), (p[1] - top) / (bottom - top)
         return x0 + u * (x1 - x0), y0 + v * (y1 - y0)
 
@@ -146,7 +150,7 @@ def test_scrolling_never_clicks(rig):
     rig.wake()
     rig.join(rig.reach(0.5, 0.2), rig.reach(0.5, 0.8), frames=20)
     assert {x[0] for x in rig.touch.log} == {"scroll"}
-    assert sum(x[1] for x in rig.touch.log) > 3
+    assert sum(x[1] for x in rig.touch.log) < -3  # held down: down the list
 
 
 def test_tapping_types_exactly_what_was_tapped(rig):

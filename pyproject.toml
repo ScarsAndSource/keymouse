@@ -29,7 +29,7 @@ keymouse = "keymouse.app:main"
 include = ["keymouse*"]
 
 [tool.setuptools.package-data]
-keymouse = ["config.toml", "models/*.task", "halo/fonts/*"]
+keymouse = ["config.toml", "models/*.task", "halo/fonts/*", "scribe/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

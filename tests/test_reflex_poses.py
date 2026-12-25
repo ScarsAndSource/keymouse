@@ -47,3 +47,14 @@ def test_lists_and_arrays_read_the_same_and_zeros_do_not_crash():
     assert poses.gap(zero[:, :2]) == math.inf and poses.lift(zero[:, :2], zero) == 0.0
     assert not poses.reaching(zero)
     poses.pose(zero)
+
+
+def test_a_fist_an_open_palm_and_two_hooked_fingers_are_told_apart():
+    show = {p: puppet.hand(p, pitch=20).world.tolist() for p in Pose}
+    assert [p for p in Pose if poses.wide_open(show[p])] == [Pose.PALM]
+    assert poses.clenched(show[Pose.FIST]) and not poses.clenched(show[Pose.TWO])
+    assert {p for p in Pose if poses.hooked(show[p])} == {Pose.TWO, Pose.THREE, Pose.PALM}
+    bent = puppet.hand(Pose.TWO, tap=2.0, drag=1.0).world.tolist()
+    assert poses.hooked(bent) and not poses.wide_open(bent)
+    zero = [[0.0] * 3] * 21
+    assert poses.reach(zero, 8) == 0.0 and not poses.hooked(zero) and not poses.wide_open(zero)

@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -96,14 +98,23 @@ def test_a_stranger_on_the_far_side_is_not():
     sort(hands, 0, hand(0.3))
     assert sort(hands, 33, hand(1.1, side="Right")) == (None, 1.1)
     assert hands.unsure
-    assert not hands.holds([hand(1.1, side="Right")], 66, ASPECT)
-    assert hands.holds([hand(1.1), hand(0.35)], 66, ASPECT)
 
 
-def test_around_leaves_room_to_move():
+def test_a_followed_hand_stays_the_same_whatever_its_label_says():
+    for jump, stays in ((1.0, True), (1.4, False)):  # palm lengths in one frame
+        hands = Hands()
+        first = hand(0.3)
+        sort(hands, 0, first)
+        stranger = hand(0.3 + jump * PALM, side="Right")
+        assert sort(hands, 20, stranger)[0] is None  # just found: rather somebody else
+        hands = Hands()
+        sort(hands, 0, first)
+        assert (sort(hands, 20, replace(stranger, after=first.frame))[0] is not None) == stays
+
+
+def test_followed_hands_may_cross():
     hands = Hands()
-    assert hands.around(ASPECT) is None
-    sort(hands, 0, hand(0.6))
-    left, top, right, bottom = hands.around(ASPECT)
-    assert left < 0.6 / ASPECT < right
-    assert top < 0.35 and bottom > 0.65
+    a, b = hand(0.5), hand(0.8, side="Right")
+    sort(hands, 0, a, b)
+    a2, b2 = replace(hand(0.72), after=a.frame), replace(hand(0.58), after=b.frame)
+    assert sort(hands, 33, b2, a2) == (0.72, 0.58)

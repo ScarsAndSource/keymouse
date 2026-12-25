@@ -1,6 +1,7 @@
 """Taps in, text out: what the box contains is all that counts."""
 
 import dataclasses
+import math
 import random
 import threading
 import time
@@ -8,8 +9,9 @@ import time
 import pytest
 from fakes import FakeGuard, FakeSpeller, FakeTouch
 
+from keymouse import config, layout, writer
 from keymouse import contracts as c
-from keymouse import layout, writer
+from keymouse.scribe.speller import Guess, Speller
 from keymouse.writer import Writer
 
 SPECIAL = {" ": layout.SPACE, "<": layout.DELETE, "\n": layout.ENTER, "^": layout.SHIFT}
@@ -36,6 +38,13 @@ class Rig:
         for char in text:
             self.w.tap(c.KeyTap(SPECIAL.get(char, char)))
             self.w.flush()
+        return self.touch.box
+
+    def tap(self, key, dx=0.0, dy=0.0):
+        """Off the centre of its key."""
+        x, y = layout.PAD[SPECIAL.get(key, key)]
+        self.w.tap(c.KeyTap(SPECIAL.get(key, key), (x + dx, y + dy)))
+        self.w.flush()
         return self.touch.box
 
     def said(self, kind):
@@ -340,3 +349,176 @@ def test_whatever_is_typed_only_our_own_word_changes(cfg, seed):
                 new.endswith(" ")
                 and box.rstrip("tehcaloTEHCALO") == new[: len(box.rstrip("tehcaloTEHCALO"))]
             )
+
+
+# -- taps that landed a row off -----------------------------------------------
+
+
+@pytest.fixture
+def missed(cfg):
+    fixes = {"hel9o": "hello", "se en": "seven", "co.e": "come", "a t": "ant", "thecat": "the cat"}
+    rig = Rig(cfg, FakeSpeller(fixes))
+    rig.speller.follow = lambda: ("to", "the") if rig.speller.before[-1:] == ("cat",) else ()
+    rig.w.load()
+    return rig
+
+
+def test_a_digit_inside_a_word_may_be_a_letter(missed):
+    assert missed.type("hel9o") == "hel9o"
+    assert missed.strip == c.Words(("hel9o", "hello"), 1)
+    assert missed.type(" ") == "hello " and missed.type("<") == "hel9o "
+    assert missed.type("hel9o ") == "hel9o hel9o ", "taken back once, never made again"
+
+
+def test_a_space_may_have_been_a_letter(missed):
+    missed.type("a se")
+    missed.tap(" ", dy=-0.4)
+    assert missed.type("en") == "a se en"
+    assert missed.strip == c.Words(("en", "seven"), 1)
+    assert missed.type(" ") == "a seven "
+    assert missed.type("<") == "a se en " and missed.type("<") == "a se en"
+
+
+def test_a_space_in_its_middle_was_a_space(missed):
+    assert missed.type("se en ") == "se en "
+
+
+def test_the_whole_is_replaced_even_if_its_first_half_was_corrected(missed):
+    missed.speller.fixes["se"] = "see"
+    missed.type("se")
+    assert missed.tap(" ", dy=-0.4) == "see "
+    assert missed.type("en ") == "seven " and missed.type("<") == "see en "
+
+
+def test_two_words_that_are_words_are_only_offered_as_one(missed):
+    missed.speller.learn("t")
+    missed.type("cat ")
+    missed.speller.learn("en", "se")
+    missed.type("se")
+    missed.tap(" ", dy=-0.4)
+    missed.type("en")
+    assert missed.strip.chosen is None and missed.strip.options[-1] == "seven"
+    place = "[|]"[missed.strip.options.index("seven")]
+    assert missed.type(place) == "cat seven "
+
+
+def test_a_stop_may_have_been_a_letter(missed):
+    missed.type("co")
+    missed.tap(".", dy=-0.4)
+    assert missed.type("e ") == "come " and missed.type("co.e ") == "come co.e "
+
+
+def test_two_words_in_one_are_parted(missed):
+    assert missed.type("thecat ") == "the cat "
+    assert missed.type("<<") == "thecat"
+
+
+def test_the_next_word_is_offered_after_a_space(missed):
+    missed.type("cat ")
+    assert missed.strip == c.Words(("to", "the"))
+    assert missed.type("|") == "cat the " and missed.strip == c.Words()
+    assert missed.type("cat [<") == "cat the cat to"
+    missed.w.reset()
+    assert missed.type("[") == "cat the cat to", "nothing is offered after a click"
+
+
+def test_deleting_the_next_word_leads_back_into_the_one_before(rig):
+    assert rig.type("te c<<h ") == "the "
+
+
+def test_the_aim_is_learned_from_words_that_were_right(rig):
+    for _ in range(12):
+        for key in "hello ":
+            rig.tap(key, dy=0.3)
+    assert 0.2 < rig.w._aim.off[1] < 0.35 and abs(rig.w._aim.off[0]) < 0.05
+
+
+def test_nothing_is_learned_from_what_was_taken_back(rig):
+    for key in "helo <":
+        rig.tap(key, dy=0.3)
+    assert rig.w._aim.off == (0, 0)
+
+
+def test_the_strip_may_lag_but_not_the_correction(rig):
+    rig.w.start()
+    slow = rig.speller.guess
+    rig.speller.guess = lambda *a: time.sleep(0.01) or slow(*a)
+    for key in "teh teh teh ".replace(" ", "_"):
+        rig.w.tap(c.KeyTap(SPECIAL[" "] if key == "_" else key))
+    wait_for(lambda: rig.touch.box.count(" ") == 3)
+    rig.w.close()
+    assert rig.touch.box == "the the the "
+
+
+@pytest.fixture(scope="module")
+def real(tmp_path_factory):
+    cfg = config.load(config.DEFAULTS)
+    return cfg, tmp_path_factory.mktemp("words")
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_gold_is_what_space_types_and_older_words_stay(real, seed):
+    """The real word list, sloppy taps, and every key there is."""
+    cfg, cache = real
+    rng = random.Random(seed)
+    rig = Rig(cfg, Speller(cfg.scribe, cache))
+    rig.touch.box = "text that was there "
+    text = [
+        "kya",
+        "kar",
+        "raha",
+        "hai",
+        "yaar",
+        "i",
+        "think",
+        "we",
+        "should",
+        "meet",
+        "tomorrow",
+        "okay",
+        "the",
+        "seven",
+        "people",
+    ]
+    for _ in range(250):
+        for key in rng.choice(text) + rng.choice("       .,<[|]"):
+            box, strip, cues = rig.touch.box, rig.strip, len(rig.cues)
+            now = layout.tap_at(
+                tuple(v + rng.gauss(0, 0.3) for v in layout.PAD.get(key, (4.5, 3)))
+                if key.isalpha()
+                else (layout.PAD | layout.SLOTS)[SPECIAL.get(key, key)]
+            )
+            if now is None or now == layout.ENTER:
+                continue
+            at = (layout.PAD | layout.SLOTS)[now]
+            rig.w.tap(c.KeyTap(now, (at[0], at[1] + rng.uniform(-0.45, 0.45))))
+            rig.w.flush()
+            new = rig.touch.box
+            fixed = [x.new for x in rig.cues[cues:] if isinstance(x, c.Corrected)]
+            assert new.startswith(box[: max(0, len(box.rstrip()) - 60)])
+            assert box.split(" ")[:-3] == new.split(" ")[: len(box.split(" ")) - 3]
+            if now == layout.SPACE and strip.chosen is not None:
+                assert fixed == [strip.options[strip.chosen]] and new.endswith(fixed[0] + " ")
+            elif now == layout.SPACE:
+                assert not fixed
+
+
+def test_taking_back_a_joined_word_brings_back_what_stood_there(cfg):
+    """The first half had been corrected already: its raw taps are history."""
+
+    class Joiner(FakeSpeller):
+        def guess(self, typed, at):
+            if typed == "ze" or typed == "ze en":
+                best = {"ze": "se", "ze en": "seven"}[typed]
+                return Guess((typed, best), best, 9.0, False)
+            return Guess((), None, -math.inf, typed in ("se",))
+
+    rig = Rig(cfg, Joiner())
+    rig.type("ze")
+    x, y = layout.PAD[layout.SPACE]
+    rig.w.tap(c.KeyTap(layout.SPACE, (x, y - 0.55)))  # nearly on the v above it
+    rig.w.flush()
+    assert rig.touch.box == "se "
+    assert rig.type("en ") == "seven "
+    assert rig.said(c.Corrected)[-1] == c.Corrected("se en", "seven")
+    assert rig.type("<") == "se en "

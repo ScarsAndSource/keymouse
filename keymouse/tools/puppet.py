@@ -4,7 +4,7 @@ Built in palm lengths (wrist to middle knuckle = 1) with y up and z away from th
 real joint chains, then converted to the image and world points the landmarker would report.
 """
 
-from math import cos, radians, sin
+from math import cos, exp, radians, sin
 
 import numpy as np
 
@@ -25,6 +25,7 @@ FINGERS = [
 # flexion at the three joints, degrees
 STRAIGHT, CURLED = np.array((4, 6, 4)), np.array((80, 100, 55))
 TAPPING = np.array((32, 12, 4))  # what a tap adds to the index finger
+ALONG = (1.0, 0.6, 0.4)  # how much of `drag` reaches middle, ring and little finger
 # lean of index, middle and ring finger: standing apart, and joined
 APART, JOINED = {5: -14.0, 9: 3.0, 13: 14.0}, {5: -6.0, 9: -9.7, 13: -11.5}
 JOINING = {Pose.TWO: (5, 9), Pose.THREE: (5, 9, 13)}
@@ -68,7 +69,10 @@ def hand(
     jitter: float = 0.0,
     seed: int | None = None,
     left: bool = False,
-    drag: float = 0.0,
+    drag: float | tuple[float, float, float] = 0.0,
+    into: Pose | None = None,
+    turn: float = 0.0,
+    tremor: np.ndarray | None = None,
 ) -> HandFrame:
     """`at`: where the tip of a straight, untapping index finger lands, whatever the pose.
 
@@ -78,9 +82,11 @@ def hand(
     join: 0 apart .. 1 touching, for Pose.TWO and THREE. tap: 0 up .. 1 down. size: the palm length
     as a fraction of the frame height. pitch: degrees the hand leans towards the camera. jitter: the
     landmark noise (std, in palm lengths). left: the other hand, a mirror image. drag: the share of
-    a tap that the middle finger goes along with, about 0.1 to 0.3 on a real hand.
+    a tap that the middle finger goes along with, about 0.1 to 0.5 on a real hand, more on an open
+    one; the ring and the little finger follow it less. Three numbers set all three fingers.
+    into, turn: 0 is still `pose`, 1 is the pose it is changing into. tremor: see Tremor.
     """
-    points, still = _joints(pose, join, tap, drag), _joints(Pose.POINT, 0.0, 0.0)
+    points, still = _joints(pose, join, tap, drag, into, turn), _joints(Pose.POINT, 0.0, 0.0)
     if pose is Pose.THUMB_UP:  # the fist lies on its side
         x, y = points[:, 0].copy(), points[:, 1].copy()
         points[:, 0], points[:, 1] = y, -x
@@ -102,20 +108,48 @@ def hand(
         rng = np.random.default_rng(seed)
         world += rng.normal(0, jitter * PALM_M, world.shape)
         image += rng.normal(0, jitter * size, image.shape) * (ASPECT, 1.0, ASPECT)
+    if tremor is not None:
+        world += tremor * PALM_M
+        image += tremor * scale
     return HandFrame(t_ms, image.astype(np.float32), world.astype(np.float32))
 
 
-def _joints(pose: Pose, join: float, tap: float, drag: float = 0.0) -> np.ndarray:
+class Tremor:
+    """Landmark noise as it really comes: off in one frame, still a little off in the next.
+
+    Every landmark wanders by itself, `std` palm lengths far, and forgets within about `memory_ms`.
+    """
+
+    def __init__(self, std: float = 0.012, memory_ms: float = 40.0, seed: int = 0):
+        self._std, self._memory_ms = std, memory_ms
+        self._rng = np.random.default_rng(seed)
+        self._off = self._rng.normal(0, std, (21, 3))
+        self._t_ms: float | None = None
+
+    def at(self, t_ms: float) -> np.ndarray:
+        """For hand(tremor=...). Ask in the order of time."""
+        if self._t_ms is not None:
+            keep = exp(-max(0.0, t_ms - self._t_ms) / self._memory_ms)
+            fresh = self._rng.normal(0, self._std, (21, 3))
+            self._off = keep * self._off + (1 - keep * keep) ** 0.5 * fresh
+        self._t_ms = t_ms
+        return self._off
+
+
+def _joints(
+    pose: Pose, join: float, tap: float, drag=0.0, into: Pose | None = None, turn: float = 0.0
+) -> np.ndarray:
     """All 21 points in palm lengths, wrist at the origin."""
     thumb, up = POSES[pose]
+    if into is not None:
+        there, up_there = POSES[into]
+        thumb = thumb + turn * (there - thumb)
+        up = [a + turn * (b - a) for a, b in zip(up, up_there, strict=True)]
+    drags = drag if isinstance(drag, tuple) else [drag * share for share in ALONG]
     points = np.zeros((21, 3))
     points[0], points[1] = WRIST, THUMB_ROOT
-    for (first, knuckle, lean, bones), is_up in zip(FINGERS, up, strict=True):
-        flex = STRAIGHT if is_up else CURLED
-        if first == 5:
-            flex = flex + tap * TAPPING
-        elif first == 9:
-            flex = flex + drag * tap * TAPPING
+    for (first, knuckle, lean, bones), is_up, share in zip(FINGERS, up, (1.0, *drags), strict=True):
+        flex = CURLED + is_up * (STRAIGHT - CURLED) + share * tap * TAPPING
         if first in JOINING.get(pose, ()):
             lean = APART[first] + join * (JOINED[first] - APART[first])
         points[first : first + 4] = _finger(knuckle, lean, bones, flex)

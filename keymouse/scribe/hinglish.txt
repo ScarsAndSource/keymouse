@@ -1,0 +1,227 @@
+# Hindi and Urdu as people type them in Latin letters, and chat slang. Written for KEYMOUSE.
+# [zipf] says how common the words below it are, on the scale of wordfreq (7: "the", 3: "sinister").
+# Between commas: the usual spelling, which is offered, then others that are just as fine to type.
+
+[6.0]
+hai, nahi nahin, nhi, kya kia, ka, ki, ke, ko, se, me, mein, mai, to, toh, bhi, hu hun hoo, hoon, aur
+or, ho, kar, ye, yeh, wo vo voh, woh, na naa, ek, yaar yar, bhai bhaii
+
+[5.6]
+main, ne, pe par, tha, thi, the, hi, haan haa ha, han, kuch kuchh kch, koi, kyu kyo kyon, kyun,
+kaise kese, ab, aaj aj, kal, raha rha, rahi rhi, rahe rhe, tu, tum, hum ham, aap ap, mera mra,
+meri mri, mere mre, mujhe muje mujhy, mujhko, tera, teri, tere, tujhe tuje, tujhko, jo, jab, tab,
+sab sb, bas bs, bahut bhot, bohot boht bohut bht, hota, hoti, hote, gaya gya, gayi gyi gai, gaye
+gye, karna krna, karo kro, kr, kiya, hain hei, matlab mtlb matlb, acha achha achcha, accha, theek
+thk thek, thik, abhi abi, phir fir, liye lie
+
+[5.2]
+kaun kon, kab, kahan kahaan, kaha, kaisa kesa, kaisi kesi, kitna kitnaa, kitne, kitni, wahi vahi,
+yahi, yahan yahaan, yaha, wahan vahan, waha, isko, usko, isse, usse, uska, uski, uske, iska, iski,
+iske, jaise jese, aisa esa, aise ese, aisi esi, waise vaise wese, wala vala, wali vali, wale vale,
+kaam, ghar ghr, dekh, dekho, dekha, dekhna, dekhte, bol, bolo, bola, bolna, bata, batao btao, batana,
+bataya, pata pta, chal, chalo, chala, chalna, chalte, chalta, lekin, magar, agar agr, karta krta,
+karti krti, karte krte, karke krke, karega krega, karegi, karenge krenge, karunga krunga karuga,
+karungi, kare, karu karun, hoga, hogi, honge, hua huaa, hui, hue, ja, jaa, jao, jana jaana, jata,
+jati, jate, jayega jaega, jayegi, jayenge, jaunga jaungaa, jaungi, aa, aao aajao, aana, aata ata,
+aati, aate, aaya aya, aayi aai ayi, aaye, aayega ayega, aayegi, aaunga aunga, aaungi, de, do,
+dena, dega, degi, dunga dungaa, dungi, denge, diya dia, di, diye, le, lo, lena, lega, legi, lunga,
+lungi, liya lia, li, leke lekar, raho, rahna rehna, rahega, rahegi, sakta skta, sakte skte, sakti
+skti, saka, chahiye chaiye chahie, chahta, chahte, chahti, wahin, yahin, apna, apni, apne, kisi,
+kisko, kiska, kiski, kiske, kaunsa konsa, kaunsi konsi, dono, sabko, sabse, bilkul, bina, saath
+sath, baat bat, baatein baate, baad bad, pehle phle pahle, pehla, pehli, jaldi jldi, thoda thora,
+thodi, thode, zyada jyada jada zada, dost, dosto, arre arey are, oye oy, yahaa, ji, bro, didi,
+bhaiya bhaiyya, mummy mumma, papa, maa, beta, beti, log, logo, din, raat, subah, shaam sham, sahi
+shi, galat glt, isliye islie, kyuki kyunki kyonki kyuuki, warna varna, tak, sirf, hamesha, kabhi
+kbhi, kabse, tabhi, jabse, tumhe tumko tumhen, tumhara tumhra, tumhari, tumhare, humara hamara
+hmara, humari hamari, humare hamare, hume hame humko hamko, unko, unka, unki, unke, unse, inko,
+inka, inki, inke, inse, inhe, unhe, isme ismein, usme usmein, jisme, kisme, isne, usne, kisne,
+jisne, maine mene mainey, tune tuney, tumne, humne, unhone unhonne, inhone, sabne, apko aapko,
+apka aapka, apki aapki, apke aapke, aapne, mujhse mjhse, tujhse, tumse, humse, hamse, aapse apse
+
+[4.7]
+paisa, paise, khana, khaana, khaya, khao, khaa, khate, khata, khati, peena pina, pani paani, piya,
+chai, gana gaana, gaane gane, suno, suna, sunna, sunao, sunaya, sun, samajh smjh samjh, samjha,
+samjhe, samjhi, samjhao, samjho, samajhna, soch, socha, sochna, socho, sochta, likha, likho,
+likhna, padh, padho, padha, padhna parhna, padhai padhayi parhai, padhte, padhta, milna, mila,
+mile, mili, milte, milta, milega, milegi, milenge, milo, milke, laga, lagta, lagti, lagte, lagi,
+lage, lagega, lagana, lagao, lag, ruk, ruko, rukna, ruka, baith, baitho, baitha, baithe, baithna,
+uth, utho, utha, uthna, uthao, uthaya, uthana, so, sona, soja, sota, soya, sone, bhej, bhejo,
+bheja, bhejna, bhejta, bheju, bhejdo, rakh, rakho, rakha, rakhna, rakhte, rakhta, chhod chod,
+chhodo chodo, chhoda, chhodna, pakad, pakdo, kholo, khol, khola, kholna, khul, khula, band, bandh,
+chalao, chalana, chalaya, chalu, chalega, chalegi, chalenge, chalti, chali, chale, bhag, bhaag,
+bhago, bhaga, mar, maar, maro, mara, marna, maarna, maara, kaat, kaato, kata, khel, khelo, khela,
+khelna, khelte, khelta, khelenge, ghum, ghumna ghoomna, ghumne ghoomne, bahar baahar, andar ander,
+upar uper oopar, neeche niche neche, aage age, peeche piche peche, paas pass, door dur, idhar,
+udhar, kidhar kidher, jahan jaha, saamne samne, beech bich, baju, taraf, sabhi, sabka, sabki,
+sabke, kai, kaafi kafi, itna itnaa, itni, itne, utna, utni, utne, jitna, jitni, jitne, dusra
+doosra, dusri doosri, dusre doosre, naya, nayi nai, naye, purana, purani, purane, bada bara, badi
+bari, bade bare, chota chhota, choti chhoti, chote chhote, lamba, lambi, lambe, accho, acchi achi
+achhi, acche ache achhe, bura, buri, bure, kharab khrab, mast, badhiya badiya, bekar bekaar,
+gussa, pyaar pyar, pyaara pyara, pyaari pyari, pyaare pyare, dil, zindagi jindagi, duniya, dimag
+dimaag, mann, aankh ankh, aankhe, haath hath, pair, sar, muh muhh, naam nam, kahani, baarish
+barish, garmi, sardi, thand thanda, thandi, garam, mausam, hawa, dhoop, dopahar, savere, baje,
+ghanta, ghante, hafta, hafte, mahina mahine, saal sal, aajkal, parso parson, tarikh, dino, hogaya
+hogya, hogayi hogyi, hogaye, krdo kardo, kardiya krdiya, karde, kardena, hojayega, hojaega, tarah
+trah, tarike, tarika, wajah, shayad shyd, zaroor jarur zarur jaroor, zarurat jarurat zaroorat,
+pakka, sach, sachi, sachme, jhooth jhuth, seedha sidha, ulta, kheech, khud, akela, akele, akeli,
+sabkuch, kahi kahin, kaheen, kahaani, kuchbhi, koibhi, abtak, abse, tabse, kabtak, bolta, bolti,
+bolte, bolega, bolegi, bolunga, bolu, boli, bolke, puch, pucho poocho, pucha poocha, puchna,
+puchta, puchu, dhundh, dhundo, dhundna, yaad, yaadein, bhool bhul, bhula, bhulna, bhulgaya, haina
+hena, haanji hanji, shukriya, dhanyavaad dhanyawad, namaste namaskar, maaf, maafi, swagat, kripya,
+meherbani, janab, sahab saab, madam, chacha, chachi, mama, mami, nana, nani, dada, dadi, bua,
+mausi masi, behen behan bahen, bhabhi, jija, saala sala, ladka larka, ladki larki, ladke larke,
+ladkiya ladkiyan, bacha baccha, bache bacche, bachi, aadmi admi, aurat, insaan insan, banda,
+bande, bandi, padosi, ghumakkad, shaadi shadi, dulha, dulhan, rishta, rishte, parivar, khandan
+
+[4.2]
+sabzi, roti, chawal, daal dal, dahi, doodh dudh, makhan, ghee, paneer, samosa, jalebi, mithai,
+biryani, sabji, masala, namak, cheeni chini, mirchi, pyaaz pyaz, aloo alu, tamatar, nashta,
+khichdi, paratha, pakora, lassi, bhook bhukh, bhookh, pyaas pyas, kapde kapda, joote jute,
+chappal, chashma, kursi, darwaza, khidki, kamra, kamre, chhat, zameen jameen, sadak, gaadi gadi,
+gaadiya, cycle, rasta, raste, gali, mohalla, sheher shehar, gaon gaav, desh, videsh, bharat,
+hindustan, dilli, bazaar bazar, dukaan dukan, dukandar, daftar, naukri, kaamwali, dhanda, vyapar,
+mehnat, mehnati, imtihan, pariksha, kitab kitaab, kagaz kagaj, kalam, pathshala, vidyalaya,
+padhaku, sawaal sawal, jawab jawaab, mushkil, aasan asaan aasaan, asli, nakli, sasta, sasti,
+saste, mehnga mehenga, mehngi, mehnge, muft, kharcha, kharch, kamai, kamana, kamata, kamate,
+udhaar, karz, hisaab hisab, lakh, crore, hazaar hazar, sau, pachas, bees, tees, chalis, das,
+gyarah, barah, pandrah, teen, chaar char, paanch panch, chhe che, saat sat, aath, nau, pehlu,
+aadha adha, aadhi, aadhe, pura poora, puri poori, pure poore, khatam khatm, shuru, shuruaat,
+khush, khushi, udaas udas, dukh, dukhi, sukh, dard, bimar beemar, bimari, dawai dawa, ilaaj,
+bukhar, khaansi, zukaam, thak, thaka, thake, thaki, thakan, neend nind, sapna, sapne, jaag, jaga,
+jagah jagha, jagna, jaldbaazi, dheere dhire, dheeme, tez tej, aaram aram, shanti, shor, awaaz awaz
+aawaz, halla, chup, chupchap, hasna, hasi, haso, hansi, hans, rona, ro, roya, royi, rote, rota,
+nacho, nachna, naach, gaa, gata, gaate, bajao, bajana, baja, tasveer, tasvir, photu, khoobsurat
+khubsurat, sundar sunder, haseen, pagal paagal, pagli, pagla, bewakoof bevkuf bewkoof, gadha
+gadhe, ullu, kutta, kutte, kutti, billi, gaay, ghoda, haathi hathi, sher, bandar, machli, chidiya,
+murgi, janwar, ped, phool phul, patta, patte, ghaas, pahad, nadi, samundar, tara, tare, chand
+chaand, suraj, aasman asman, badal, toofan, bijli, aag, dhua, mitti, patthar, chandi, loha, heera,
+moti, rang, laal lal, neela nila, peela pila, hara, kala kaala, kali, kale, safed, gulabi,
+bhagwan, allah, khuda, rab, ram, krishna, mandir, masjid, gurudwara, puja pooja, dua, duaa,
+kismat, naseeb, maut, zinda jinda, janam, janamdin, umar umr, bachpan, jawani, budhapa, buddha,
+buddhe, jawan, tyohar, holi, diwali deewali, rakhi, eid, navratri, dussehra, mela, chhutti chutti,
+chuttiyan, safar, yatra, sair, mehman, mehmaan, dawat, jashn, tohfa, inaam, jeet, jeeta, jeete,
+jeetna, jeetenge, haar, haara, haarna, haare, harana, muqabla, khiladi, dushman, dosti, dushmani,
+yaari, wafa, bewafa, dhoka, dhokha, bharosa, yakeen yakin, umeed ummeed, himmat, taqat takat,
+takatwar, kamzor kamjor, bahadur, darr dar, darta, darna, daro, dara, darpok, sharam, sharmao,
+sharma, izzat ijjat, tameez, badtameez, besharam, tameezdar, shareef sharif, chalak, chalaak,
+hoshiyar, samajhdar, akal akkal, aqal, budhu, buddhu, ajeeb ajib, alag, barabar, zyaada, kam,
+khaas khas, aam, asal, faltu, faaltu, zabardast jabardast, kamaal kamal, gazab gajab, waah wah,
+shabash shabaash, sharabi, sharab, daaru daru, nasha, paan, jhagda jhagra, jhagde, ladai larai,
+ladna, lado, lada, maarpeet, dhamki, chori, chor, pulis, kanoon, sarkar, neta, chunav, raajneeti,
+samay, waqt wakt vaqt, pal, lamha, abhitak, filhaal filhal, turant, fauran, achanak, aakhir akhir,
+aakhri akhri, ant, shuruwat, beshak, zaahir, bhale, chahe, yani yaani, jabki, jaisa jesa, jaisi
+jesi, waisa vaisa wesa, waisi vaisi, kyuke, halanki, balki, tatha, evam, kyunkee, phirbhi, firbhi,
+tobhi, parantu, kintu, isiliye, isileye, taaki taki, taake, jisse, jisko, jiska, jiski, jiske,
+jinka, jinke, jinki, jinko, jinhe, kinka, kinko, kinhe, uspe uspar, ispe ispar, kispe, mujhpe
+mujhpar, tujhpe, humpe, tumpe, aappe, usi, isi, usika, usiko, isiko, wohi, yehi, vohi
+
+[3.8]
+bhejega, bhejegi, bhejunga, bhejenge, bhejte, bheji, bheje, likhta, likhte, likhti, likhi, likhe,
+likhunga, padhega, padhunga, padhi, padhe, padhenge, padhao, padhate, padhaya, padhti, dekhta,
+dekhti, dekhi, dekhe, dekhega, dekhegi, dekhunga, dekhenge, dekhke, dekhkar, dekhlo, dekhle,
+dekhu, dikha, dikhao, dikhana, dikhaya, dikhta, dikhte, dikhti, dikh, dikhega, sunta, sunte,
+sunti, sunega, sunenge, sunke, sunkar, sunle, suni, sune, sochke, sochte, sochti, sochunga,
+sochenge, sochne, sochlo, samajhta, samajhte, samajhti, samjhana, samjhaya, samjhega, samjhunga,
+samjhate, karwao karvao, karwana karvana, karwaya, karwa, karva, karaya, karao, karana, karata,
+karane, karne krne, karni krni, karwane, karlo krlo, karle krle, karlunga, karliya krliya,
+kardunga krdunga, kardega, kardegi, kardenge, kardi, hone, hona, honi, hokar, hoke, hojao, hojaye,
+hojata, hojati, hojate, hoja, hojana, hotey, ban, bana, banao, banana, banaya, banate, banata,
+banati, banaye, banayi, banega, banegi, banenge, banaunga, banane, bante, banta, banti, banke,
+banna, bane, bani, aake aakar, aajana, aajayega, aajaunga, aajaye, aane, aani, aaoge, aaogi,
+aayenge ayenge, aau, aaun, jaake jaakar jakar, jake, jaoge, jaogi, jaane jane, jaani, jaau, jau,
+jaaun, jaye jaaye, jaanta janta, jaante jante, jaanti janti, jaanna, jaan jan, jaano, jaanu, leja,
+lejao, lejana, lejaunga, lekarao, leao, lao laao, lana laana, laya laaya, laye, layi, launga,
+laata lata, laate, laega, layega, lagake, lagakar, lagaya, lagate, lagata, lagaye, lagayi, lagne,
+lagna, lagunga, lagaunga, dedo, dede, dediya, dedunga, dedena, deke dekar, dete, deta, deti, dene,
+deni, dijiye dijie, lijiye lijie, kijiye kijie, dekhiye, suniye, boliye, bataiye, aaiye aiye,
+jaiye, baithiye, rukiye, chaliye, rahiye, rakhiye, bhejiye, khaiye, pijiye, puchiye, lelo, lele,
+leliya, lelunga, lete, leta, leti, lene, leni, loge, logi, doge, dogi, karoge kroge, karogi, hoge,
+rahoge, bologe, dekhoge, sunoge, khaoge, chaloge, chalogi, milogi, miloge, batayega, bataunga,
+batati, batata, batate, bataye, batayi, batado, batadena, batane, batau, bataun, bolenge, bolne,
+bolni, boldo, boldena, boldunga, boldiya, puchte, puchti, puchke, puchunga, puchne, puchlo,
+puchega, khaega, khayega, khayenge, khaunga, khane, khani, khake, khakar, khaye, khayi, khilao,
+khilana, khilaya, peete pite, peeta, peeti, peeke, peelo, piyo, peene pine, piyega, pilao, pilaya,
+sote, soti, soke, sokar, sojao, sojana, sounga, soyega, soye, soyi, sogaya, sogayi, uthke, uthkar,
+uthta, uthte, uthti, uthe, uthi, uthja, uthjao, uthunga, uthega, uthane, uthata, uthate, uthaunga,
+uthake, baithke, baithkar, baithja, baithjao, baithta, baithte, baithi, baithunga, rukja, rukjao,
+rukta, rukte, ruki, ruke, rukunga, rukega, rukenge, rukne, roko, rok, roka, rokna, rokta, nikal
+nikl, nikalo niklo, nikla, nikle, nikli, nikalna, nikalta, nikalte, nikalne, nikalunga, niklunga,
+niklenge, nikala, pahunch pohoch pohonch, pahuncha pohocha, pahunche, pahunchna, pahunchunga,
+pohochgaya, ghus, ghusa, ghuso, ghusna, gira, giri, gire, girna, girega, giraya, gir, tod, toda,
+todo, todna, toot tut, toota tuta, tooti, toote, jod, jodo, jodna, joda, judna, juda, jude, judi,
+phek fek, pheko feko, pheka feka, phekna, khareed kharid, kharida, khareeda, kharidna, kharido,
+bech, becho, becha, bechna, bechta, badlo, badla, badalna, badle, badli, badlega, badhao, badhana,
+badha, badhta, badh, ghatao, ghata, ghatna, dhona, dhoya, dhoyi, dho, nahana, nahaya, naha,
+nahake, nahane, pehen, pehan, pehna, pehno, pehente, pehenna, utar, utara, utaro, utarna, utarte,
+chadh, chadha, chadho, chadhna, chadhao, dhyan dhyaan, khayal khyal, khayaal, intezaar intezar
+intjar intezzar, koshish, kosis, madad, sahayata, salaah salah, mashwara, fayda faida, nuksan
+nuksaan, nateeja natija, shikayat, tareef tarif, taareef, burai, achai, acchai, sachai sachchai,
+galti, galtiyan, galatfehmi, gunah, saza, inkaar, inkar, izhaar, iqraar, ijazat, manzoor, manjur,
+pasand, napasand, nafrat, mohabbat muhabbat, ishq ishk, aashiq ashiq, deewana diwana, deewani
+diwani, jaaneman, shona, babu, jaanam, sanam, sajna, sajan, humsafar, tanha, tanhai, judai,
+bichhad, yaadon, khwab, khwaab, khwahish, tamanna, armaan, arman, junoon, sukoon sukun, chain,
+bechain, bechaini, pareshan paresan, pareshani, chinta, fikar fikr, fikarmat, ghabrao, ghabra,
+ghabrana, dhadkan, saans sans, khoon khun, aansu ansu, muskurahat, muskurao, muskura, hansna,
+hasa, hasaya, mazaa maza maja mza, maze maje mze, mazedar majedar, mazak majak, mazaak, masti,
+shararat, dhamaal dhamal, dhoom, jhakaas jhakas, jugaad jugad, chakkar, lafda lafra, panga, jhol,
+locha, vaat, bakwas bakwaas, timepass, nautanki, natak, dikhawa, swag, bindaas bindas, jhatka,
+fatka, dhakka, thappad, laat, ghoosa, danda, chaku, bandook, goli, dhamaka, raaz raj, raja, rani,
+rajkumar, maharaja, sipahi, fauj, jung, jang, veer, shaheed, azaadi azadi, inquilab, zindabad,
+murdabad, jai jay, hind, vande, mataram, jhanda, tiranga, sanskriti, parampara, sanskar, sanskari,
+dharm, dharam, karm, karma, paap, punya, swarg, narak, jannat, jahannam, farishta, shaitan, bhoot
+bhut, chudail, jaadu jadu, jaadugar, kamine kamina, kameena kameene, nalayak, nikamma, nikamme,
+aalsi alsi, kaamchor, chapri, chhapri, gawar, ganwaar, dehati, shehri, ameer amir, gareeb garib,
+gareebi, bhikhari, seth, malik, maalik, naukar, kaka, tau, tai, chachu, mamu, nanu, nanaji,
+dadaji, mataji, pitaji, guruji, panditji, babaji, baba, swami, sadhu, masterji, sirji, bhaijaan,
+bhaisaab bhaisahab, behenji, auntyji, uncleji, betiya, bete, betaa, bahu, saas, sasur, sasural,
+maika, damaad, devar, nanad, jethani, pati, patni, biwi bivi, shohar, mangetar, sagai, baraat
+barat, mehndi, sangeet, haldi, sindoor, mangalsutra, dahej, talaq talaak, kunwara, kunwari, akad,
+akadna, ghamand, ghamandi, lalach, lalchi, matlabi, khudgarz, imaandar, imandar, imaan, beimaan
+beiman, beimaani, vaada wada, waada, kasam, kasamse, qasam, sachmuch, sachmein, hakikat haqiqat,
+haqeeqat, haq, farz, farq fark, farak, parwah parvah, parwaah, zimmedar jimmedar, zimmedari
+jimmedari, majboor majbur, majboori majburi, zaroori jaruri zaruri jaroori, lazmi, mumkin,
+namumkin, sambhav, asambhav, kathin, saral, seekh, seekho sikho, seekha sikha, seekhna sikhna,
+sikhao, sikhana, sikhaya, seekhunga, bhasha, shabd, vakya, matra, likhai, gyaan gyan, gyaani,
+vigyan, ganit, itihaas, itihas, bhugol, samaj, samasya, samadhan, upay, tarkeeb, soochna, jaankari
+jankari, khabar, khabre, akhbar, samachar, sandesh, chitthi, khat, daak, thikana, rishtedar,
+rishtedaar, lautna, laut, lauta, laute, lautega, wapas vapas wapis vapis, wapsi, dobara dubara,
+fatafat, jhatpat, ekdum ekdam, bilkulbhi, thodasa, thodisi, zarasa, zara jara, kabhikabhi, roz
+roj, rozana, harroz, har, harek, saara sara, saari sari, saare sare, sabhiko, baaki baki, bachao,
+bachana, bachaya, bachna, bachega, tayyar taiyar taiyaar, tayyari taiyari, taiyaari, shamil,
+hissa, hisse, tukda, tukde, dher, dheron, gina, ginti, pehchan pehchaan, pehchana, pehchante,
+anjaan, anjaane, ajnabi, paraya, paraye, apnapan, sambhal, sambhalo, sambhalna, sambhala, sudhar,
+sudhaar, sudhro, bigad, bigda, bigadna, bigdi, phas fas, phasa fasa, phase fase, phasna, phansa,
+atak, atka, atki, latka, latak, chipak, chipka, chubh, jal, jala, jalao, jalna, jalan, jalti,
+bujh, bujha, bujhao, bhar, bhara, bharo, bharna, bharke, khaali khali, bheed bhid, bhari, bhaari,
+halka, halki, halke, mota, mote, patla, patli, patle, gora, gori, gore, saanwla, lambu, chotu,
+motu, patlu, golu, pappu, raju, munna, munni, chintu, pinky, bablu, guddu, sharmaji, vermaji,
+guptaji
+
+# Verbs, which take all the endings of ENDINGS in speller.py.
+[3.6 verbs]
+kar, bol, sun, dekh, likh, padh, soch, samajh, mil, chal, ruk, baith, uth, bhej, rakh, chhod chod,
+khol, khel, ghum, mar, maar, bhag, has, nach, jeet, haar, nikal, pahunch, gir, tod, jod, kharid,
+bech, badal, pehen, dhund, puch, maan, jaan, dar, lad, sikh, bach, utar, phek, pakad, chadh, bhar,
+jal, sambhal, sudhar, bhul, dhoond, banwa, karwa, bata, laga, hata, mana, bana, bula, baja, jala,
+sula, dikha, sikha, samjha, uda, ghuma, chala, bacha, utha, padha, suna, mila, kha, pi, so, ro,
+ga, dho, naha
+
+# Chat slang and names of things people write about.
+[4.6 chat]
+lol, btw, idk, omg, tbh, pls plz, thx, ok, okay, u, ur, gonna, wanna, gotta, yeah, nah, yep, yup,
+nope, hmm hmmm, haha hahaha, hehe, lmao, rofl, ngl, idts, idc, imo, rn, brb, ty, tysm, np, nvm,
+wyd, wbu, hbu, wdym, smh, fr, gn, gm, gud, msg msgs, tmr tmrw, dm, dms, pic, pics, yo, sup, bruh,
+dude, fam, af, asap, fyi, irl, jk, ikr, ily, istg, iykyk, tf, wtf, wth, ig, kk, okk, okayy, yess,
+yea, aight, cuz coz cos, abt, bc, sry, vc, dp, pfp, fomo, goat, cringe, vibe, vibes, bestie, sus,
+lowkey, highkey, deadass, ppl, k, bf, gf, bff, xd, uwu, ffs, ofc, obv, obvs, tho, thru, prolly,
+kinda, sorta, dunno, lemme, gimme, whatcha, gotcha, ya, yall, bday, hbd, grp
+
+[4.0 chat]
+mon, tue, wed, thu, fri, jan, feb, apr, jun, jul, aug, sep, oct, nov, dec, sql, ios, aws, git, npm,
+exe, dev, env, ide, vim, ans, mam, jus, wen, ops, lab, labs, esp, hrs, mins, secs, kgs,
+insta, whatsapp, snap, yt, js, py, css, html, api, repo, github, config, localhost, admin, app,
+apps, wifi, laptop, pc, gpu, cpu, ssd, fps, ui, ux, ai, ml, llm, chatgpt, gpt, spotify, netflix,
+reels, reel, selfie, emoji, gif, meme, memes, login, logout, signup, username, async, func, args,
+init, devs, linkedin, reddit, discord, telegram, zoom, paytm, gpay, upi, otp, pdf, ppt,
+assignment, viva, sem, btech, jee, neet, cgpa, hostel, mess, prof, rizz, noob, gg, wp, afk, bgmi,
+pubg, valorant, minecraft, gta

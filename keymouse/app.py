@@ -142,7 +142,7 @@ class Pilot:
             self._trace.add(look, hud, events)
         self.timings.add("reflex", (time.perf_counter() - t0) * 1e3)
         if look.hand is not None:
-            self.timings.add("eyes", look.latency_ms)
+            self.timings.add("eyes x2" if look.other else "eyes", look.latency_ms)
         self._mind_the_camera(look)
 
     def _mind_the_camera(self, look):
@@ -300,6 +300,8 @@ def run(cfg: config.Config, step: int = ALL_STEPS, trace: Trace | None = None) -
         closing.append(remote.Remote(on_command).close)
         closing.append(Hotkey(cfg.safety.kill_switch, on_kill).close)
         halo = Halo(cfg)
+        if trace:
+            trace.screen = halo.screen_px
         timings = Timings()
         camera = Camera(cfg.camera)
         closing.append(camera.close)
@@ -385,9 +387,11 @@ def main() -> int:
         print("KEYMOUSE is not running", file=sys.stderr)
         return 1
     setup_logging()
-    trace = Trace() if args.trace else None
+    trace = None
     try:
-        return run(config.load(), args.step or ALL_STEPS, trace)
+        cfg = config.load()
+        trace = Trace(cfg=cfg) if args.trace else None
+        return run(cfg, args.step or ALL_STEPS, trace)
     except (remote.AlreadyRunning, ValueError, OSError) as e:
         log.error("%s", e)
         return 1

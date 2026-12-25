@@ -95,6 +95,33 @@ def out(w, tip: int) -> bool:
     return dist(w[tip], w[0]) > STRETCH * dist(w[tip - 2], w[0])
 
 
+def reach(w, tip: int) -> float:
+    """How far a fingertip is from the wrist, next to its knuckle: 0.7 in a fist, 1.8 straight."""
+    knuckle = dist(w[tip - 3], w[0])
+    return dist(w[tip], w[0]) / knuckle if knuckle > 0 else 0.0
+
+
+def hooked(w) -> bool:
+    """Are index and middle finger still out, however far they are bent? In a fist they are not."""
+    index, middle = reach(w, 8), reach(w, 12)
+    if index > 1.0 and middle > 1.0:
+        return True
+    two, rest = (index + middle) / 2, (reach(w, 16) + reach(w, 20)) / 2
+    if abs(index - middle) > 0.45:  # one of them went down
+        return False
+    return two > 0.87 and two > rest + 0.15
+
+
+def clenched(w) -> bool:
+    """A fist that is made on purpose. The curled hand of a resting typist reads as one too."""
+    return sum(reach(w, tip) for tip in (8, 12, 16, 20)) / 4 < 0.98
+
+
+def wide_open(w) -> bool:
+    """All four fingers quite straight: a palm that is shown, not the relaxed hand of a typist."""
+    return all(dist(w[tip], w[0]) > 1.27 * dist(w[tip - 2], w[0]) for tip in (8, 12, 16, 20))
+
+
 def pose(w) -> Pose:
     thumb = dist(w[4], w[17]) > 1.1 * dist(w[3], w[17])
     # A relaxed pointing finger is bent. It points all the same.

@@ -647,3 +647,28 @@ def test_the_card_never_covers_the_keys(rig):
     rig.halo.help()
     rig.deliver()
     assert rig.halo._card is None
+
+
+@pytest.mark.parametrize("side", ["left", "right", "top", "bottom"])
+def test_a_hand_about_to_leave_lights_that_edge(rig, side):
+    rig.play(900, **pointing())
+    calm = rig.pixels().copy()
+    rig.play(400, **pointing(leaving=side))
+    d = np.abs(rig.pixels() - calm).max(axis=2)
+    strips = {"left": d[:, :30], "right": d[:, -30:], "top": d[:30], "bottom": d[-30:]}
+    assert max(strips, key=lambda k: int(strips[k].sum())) == side and strips[side].max() > 60
+    rig.play(1200, **pointing(leaving="nowhere"))
+    assert np.abs(rig.pixels() - calm).max() < 12
+
+
+def test_scrolling_shows_which_way_and_how_hard(rig):
+    def light(push):
+        rig.play(500, **pointing(scrolling=bool(push), push=push))
+        scene = rig.pixels()[..., 0:3].sum(axis=2)
+        return scene[245:275, 625:656].sum(), scene[325:356, 625:656].sum()
+
+    calm, up, more = light(0.0), light(0.35), light(1.0)
+    assert calm[0] < up[0] < more[0] and up[1] - calm[1] < up[0] - calm[0]
+    down = light(-1.0)
+    assert down[1] > calm[1] and down[1] - calm[1] > down[0] - calm[0]
+    light(math.nan)

@@ -20,7 +20,8 @@ import numpy as np
 from keymouse import config, layout
 from keymouse import contracts as c
 from keymouse.eyes.landmarker import Look
-from keymouse.reflex.keyboard import keyboard_box
+from keymouse.reflex import poses
+from keymouse.reflex.reach import keyboard_box, pointing_box
 from keymouse.tools import puppet
 
 STAGE = (1280, 720)  # logical pixels of a rendered show
@@ -51,12 +52,14 @@ def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
     """chat_at: where to click, as a fraction of the screen."""
 
     def screen(u, v):
-        (x0, x1), (y0, y1) = cfg.reach.x, cfg.reach.y
+        (x0, x1), (y0, y1) = pointing_box(cfg).x, pointing_box(cfg).y
         return x0 + u * (x1 - x0), y0 + v * (y1 - y0)
 
     def key(name):
         left, top, right, bottom = layout.REACH
-        (x0, x1), (y0, y1) = keyboard_box(cfg).x, cfg.reach.y
+        palm = poses.size(poses.flat(puppet.hand().image, 1 / puppet.ASPECT))
+        box = keyboard_box(cfg, palm)  # it is fitted to the hand
+        (x0, x1), (y0, y1) = box.x, box.y
         x, y = layout.PAD[name]
         u, v = (x - left) / (right - left), (y - top) / (bottom - top)
         return x0 + u * (x1 - x0), y0 + v * (y1 - y0)
@@ -81,9 +84,9 @@ def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
         Beat(950, start, pose.PALM),
         Beat(250, start),
         Beat(800, chat),
-        Beat(250, chat, pose.TWO),
-        Beat(260, chat, pose.TWO, join=1),
-        Beat(250, chat, pose.TWO),
+        Beat(350, chat),
+        Beat(200, chat, tap=True),
+        Beat(350, chat),
         Beat(650, rest, pose.SHAKA),
         Beat(350, rest),
         Beat(450, right, left=key("f")),

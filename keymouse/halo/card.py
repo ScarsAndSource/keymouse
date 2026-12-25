@@ -22,12 +22,14 @@ DIM = 0.72  # brightness of the second line
 def _tiles(cfg: Config) -> list[tuple[str, str, Pose, float, str]]:
     """What it does, how, and the drawing: a pose, how far the fingers are joined, an arrow."""
     either = "dip a finger of either hand" if cfg.typing.two_hands else "dip the index finger"
+    click = "dip the index finger" if cfg.tap.clicks else "join two fingers, let go"
+    scroll = "hold two up or down" if cfg.scroll.style == "push" else "join two, move the hand"
     return [
         ("wake", "hold up an open palm", Pose.PALM, 0, ""),
         ("move", "point", Pose.POINT, 0, "ring"),
-        ("click", "join two fingers, let go", Pose.TWO, 1, ""),
-        ("right click", "the same with three", Pose.THREE, 1, ""),
-        ("scroll", "join two, move the hand", Pose.TWO, 1, "both"),
+        ("click", click, Pose.POINT if cfg.tap.clicks else Pose.TWO, 1, "dip" * cfg.tap.clicks),
+        ("right click", "join three fingers, let go", Pose.THREE, 1, ""),
+        ("scroll", scroll, Pose.TWO, 1, "both"),
         ("rest", "curl the index finger", Pose.OTHER, 0, ""),
         ("keyboard", "hold, or swipe a palm up", Pose.SHAKA, 0, ""),
         ("type", either, Pose.POINT, 0, "dip"),

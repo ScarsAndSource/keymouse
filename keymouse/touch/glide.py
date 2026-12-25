@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
-STEP_S = 0.008
+STEP_S = 0.004  # screens show up to 144 pictures a second; at 8 ms every eighth had nothing new
 FIRST_MS = 16  # the first move after a rest starts almost at once
 REST_MS = 120  # nothing new for this long: the hand rested, so the next move is a first one
 

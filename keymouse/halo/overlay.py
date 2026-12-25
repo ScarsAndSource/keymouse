@@ -18,11 +18,12 @@ from keymouse.config import Config
 from keymouse.eyes.camera import now_ms
 from keymouse.halo.card import Card
 from keymouse.halo.effects import Bloom, Comet, Resolve, Sigil, Sparks
-from keymouse.halo.hand import INDEX, Ghost, Outline, Pulse, Ring, Second
+from keymouse.halo.hand import INDEX, Edge, Ghost, Outline, Pulse, Push, Ring, Second
 from keymouse.halo.keys import Keyboard, Murmur, Orbs, Strip, Undo, Whisper
 from keymouse.halo.scene import Scene
 from keymouse.halo.sound import Chimes
 from keymouse.halo.theme import AURUM, FROST, clamp
+from keymouse.reflex.reach import pointing_box
 
 GLIDE_MS = 70.0  # the hand travels instead of jumping when its anchor changes meaning
 
@@ -54,6 +55,7 @@ class Halo(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._cfg, self._clock = cfg, clock
+        self._reach = pointing_box(cfg)
         self._chimes = Chimes(cfg.halo)
         self._slot: c.HudFrame | None = None
         self._blind_until = -math.inf
@@ -127,6 +129,7 @@ class Halo(QWidget):
         self._ghost = Ghost(*looks)
         self._ring = Ring(dpr)
         self._second = Second(*looks)
+        self._push, self._edge = Push(), Edge((w, h), dpr)
         self._missed = False  # no hand in the last camera frame
         self._keys = Keyboard(self.board, dpr)
         self._strip = Strip(self.board, dpr)
@@ -202,6 +205,8 @@ class Halo(QWidget):
         typing, awake = f.mode is c.Mode.TYPE, f.mode is not c.Mode.ASLEEP
         assembling = f.hold is not None and f.hold[0] is c.Pose.PALM and not awake
         glide, self._glide = self._glide, 0.0
+        self._push.set(f.push if f.scrolling else 0.0, now)
+        self._edge.set(f.leaving if awake else None, now)
 
         ring.charge(f.hold if hand is not None else None, now)
         if awake and at is not None:
@@ -236,7 +241,7 @@ class Halo(QWidget):
             spot = self.board.to_screen(f.pen)
         elif hand is not None:  # nothing is pointed at yet: where the cursor would start
             x, y = hand[INDEX, :2]
-            (left, right), (top, bottom) = self._cfg.reach.x, self._cfg.reach.y
+            (left, right), (top, bottom) = self._reach.x, self._reach.y
             spot = (
                 clamp((float(x) - left) / (right - left)) * self.width(),
                 clamp((float(y) - top) / (bottom - top)) * self.height(),
@@ -418,7 +423,7 @@ class Halo(QWidget):
 
     def _moving(self, now: float) -> bool:
         parts = [self._ghost, self._ring, self._second, self._keys, self._strip]
-        parts += [self._comet, self._whisper]
+        parts += [self._comet, self._whisper, self._push, self._edge]
         if self._orbs:
             parts.append(self._orbs)
         return (
@@ -464,6 +469,8 @@ class Halo(QWidget):
         for effect in self._passing:
             effect.draw(scene, now)
         self._ring.draw(scene, now, palm)
+        self._push.draw(scene, now, self._ring.at(now))
+        self._edge.draw(scene, now)
         return scene
 
     def paintEvent(self, event) -> None:

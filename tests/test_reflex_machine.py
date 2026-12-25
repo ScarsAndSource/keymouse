@@ -17,8 +17,9 @@ from keymouse.contracts import (
     Pose,
     Scroll,
 )
-from keymouse.reflex.keyboard import keyboard_box
+from keymouse.reflex import poses
 from keymouse.reflex.machine import Reflex
+from keymouse.reflex.reach import keyboard_box, pointing_box
 from keymouse.tools import puppet
 
 CFG = config.load(config.Path("no such file"))
@@ -26,16 +27,21 @@ W, H = SCREEN = (1600, 900)
 FRAME = 33
 
 
-def image_at(x, y, box=CFG.reach):
+BOX = pointing_box(CFG)
+
+
+def image_at(x, y, box=BOX):
     """Where the index fingertip must be in the image to aim at a screen pixel."""
     (x0, x1), (y0, y1) = box.x, box.y
     return x0 + x / W * (x1 - x0), y0 + y / H * (y1 - y0)
 
 
-def image_at_key(p):
+def image_at_key(p, size=0.22, pitch=0.0):
+    """The keyboard is fitted to the palm, so it depends on the hand that types."""
     left, top, right, bottom = layout.REACH
     x, y = (p[0] - left) / (right - left) * W, (p[1] - top) / (bottom - top) * H
-    return image_at(x, y, keyboard_box(CFG))
+    palm = poses.size(poses.flat(puppet.hand(size=size, pitch=pitch).image, 1 / puppet.ASPECT))
+    return image_at(x, y, keyboard_box(CFG, palm))
 
 
 class Rig:
@@ -95,7 +101,8 @@ class Rig:
 
     def tap(self, key=None, ms=165, depth=0.8):
         """Hover and dip the index finger once."""
-        out = self.show(at=image_at_key(layout.PAD[key]), n=14) if key else []
+        at = image_at_key(layout.PAD[key], pitch=self.pitch) if key else self.at
+        out = self.show(at=at, n=14) if key else []
         n = round(ms / FRAME)
         for i in range(1, n + 1):
             out += self.show(tap=depth * math.sin(math.pi * i / (n + 1)) ** 2)
@@ -363,24 +370,33 @@ def test_the_cursor_is_pinned_while_joined():
     assert rig.hud.down and rig.hud.scrolling and math.dist(rig.hud.cursor, where) < 5
 
 
+def scroll_cfg(**changes):
+    return dataclasses.replace(CFG, scroll=dataclasses.replace(CFG.scroll, **changes))
+
+
+DRAG = scroll_cfg(style="drag")
+
+
 @pytest.mark.parametrize("dy", [-300, 300])
-def test_joining_and_moving_scrolls_and_never_clicks(dy):
-    rig = Rig()
+def test_dragging_scrolls_one_to_one_and_never_clicks(dy):
+    rig = Rig(cfg=DRAG)
     rig.aim(700, 450, pose=Pose.TWO, n=40)
     events = rig.join(n=20, by=(0, dy))
     scrolls = only(events, Scroll)
     assert scrolls and only(events, Click) == []
     assert all((e.notches > 0) == (dy > 0) for e in scrolls)  # the page follows the hand
-    palms = abs(dy) / H * (CFG.reach.y[1] - CFG.reach.y[0]) / 0.22 - CFG.join.move
+    palms = abs(dy) / H * (pointing_box(CFG).y[1] - pointing_box(CFG).y[0]) / 0.22 - CFG.join.move
     total = abs(sum(e.notches for e in scrolls))
     assert total == pytest.approx(palms * CFG.scroll.notches_per_palm, rel=0.35)
 
 
 def test_scrolling_can_be_turned_around():
-    cfg = dataclasses.replace(CFG, scroll=dataclasses.replace(CFG.scroll, natural=False))
-    rig = Rig(cfg=cfg)
-    rig.aim(700, 300, pose=Pose.TWO, n=20)
-    assert all(e.notches < 0 for e in only(rig.join(n=20, by=(0, 300)), Scroll))
+    for style in ("push", "drag"):
+        rig = Rig(cfg=scroll_cfg(style=style, natural=False))
+        rig.aim(700, 300, pose=Pose.TWO, n=20)
+        scrolls = only(rig.join(n=20, by=(0, 300)), Scroll)
+        way = 1 if style == "push" else -1
+        assert scrolls and all(e.notches * way > 0 for e in scrolls)
 
 
 def test_a_scroll_that_comes_back_to_where_it_began_is_still_no_click():
@@ -479,6 +495,287 @@ def test_one_missing_frame_does_not_end_a_join():
     rig.join(back=False)
     rig.lose(1)
     assert [type(e) for e in deeds(rig.show(Pose.TWO, n=6))] == [Click]
+
+
+# ------------------------------------------------------------------------- a dip is a click
+
+
+def dip(rig, ms=230, depth=0.8, dt=FRAME, pose=Pose.POINT, **hand):
+    n = round(ms / dt)
+    out = []
+    for i in range(1, n + 1):
+        out += rig.show(pose, dt=dt, tap=depth * math.sin(math.pi * i / (n + 1)) ** 2, **hand)
+    return out
+
+
+@pytest.mark.parametrize("dt", [33, 66])
+@pytest.mark.parametrize("ms", [200, 330])
+@pytest.mark.parametrize("pitch", [0, 25, 50])
+@pytest.mark.parametrize("pose", [Pose.POINT, Pose.TWO])
+def test_a_dip_clicks_once_where_the_cursor_was(dt, ms, pitch, pose):
+    rig = Rig(jitter=0.01, pitch=pitch)
+    rig.aim(700, 400, pose=pose, n=30, dt=dt)
+    where = rig.hud.cursor
+    events = dip(rig, ms, dt=dt, pose=pose, drag=0.2) + rig.show(pose, n=10, dt=dt)
+    [click] = deeds(events)
+    assert isinstance(click, Click) and math.dist((click.x, click.y), where) < 5
+    assert math.dist(rig.hud.cursor, where) < 12
+
+
+def test_two_quick_dips_are_a_double_click_on_one_pixel():
+    rig = Rig(jitter=0.01)
+    rig.aim(700, 400, n=30)
+    first, second = deeds(dip(rig) + rig.show(n=1) + dip(rig) + rig.show(n=8))
+    assert first == second and isinstance(first, Click)
+
+
+def test_dips_click_only_if_they_are_told_to():
+    rig = Rig(cfg=dataclasses.replace(CFG, tap=dataclasses.replace(CFG.tap, clicks=False)))
+    rig.aim(700, 400, n=30)
+    assert deeds(dip(rig) + rig.show(n=8)) == []
+
+
+def test_the_cursor_and_the_light_during_a_dip():
+    rig = Rig()
+    rig.aim(700, 400, n=30)
+    where = rig.hud.cursor
+    for u in (0.3, 0.7, 0.9):
+        rig.show(tap=u)
+    assert rig.hud.down and not rig.hud.parked and rig.hud.squeeze == 1.0
+    assert math.dist(rig.hud.cursor, where) < 2
+    rig.show(n=8)
+    assert not rig.hud.down and not rig.hud.parked and rig.hud.squeeze == 0.0
+
+
+def test_a_finger_that_goes_down_and_stays_there_points_there():
+    rig = Rig()
+    rig.aim(700, 300, n=30)
+    before = rig.hud.cursor
+    for u in np.linspace(0, 0.8, 5):
+        rig.show(tap=float(u))
+    assert deeds(rig.show(tap=0.8, n=30)) == [] and not rig.hud.down and not rig.hud.parked
+    assert rig.hud.cursor[1] > before[1] + 60
+
+
+@pytest.mark.parametrize("ms", [150, 300])
+def test_moving_the_whole_hand_down_and_up_is_no_click(ms):
+    rig = Rig()
+    rig.aim(700, 300, n=30)
+    x, y = rig.at
+    for u in np.linspace(0, 1, round(2 * ms / FRAME)):
+        rig.show(at=(x, y + 0.12 * math.sin(math.pi * u)), tap=0.2 * math.sin(math.pi * u))
+    rig.show(at=(x, y), n=8)
+    assert deeds(rig.events) == []
+
+
+@pytest.mark.parametrize("hold", [18, 40])
+@pytest.mark.parametrize("frames", [2, 4, 7])
+def test_a_finger_raised_beside_the_other_and_lowered_again_is_no_click(frames, hold):
+    """Enough people's two raised fingers touch by themselves. They only looked around."""
+    rig = Rig(jitter=0.01)
+    rig.aim(700, 400, n=20)
+    way = [float(u) for u in np.linspace(0, 1, frames + 1)]
+    for u in [*way, *[1.0] * hold, *way[::-1], *[0.0] * 10]:
+        rig.show(into=Pose.TWO, turn=u, join=1.0)
+    assert deeds(rig.events) == []
+
+
+# --------------------------------------------------------------------------------- pushing
+
+
+def push(rig, palms, n, dt=FRAME, **hand):
+    """Holds the joined fingers that far above where they were."""
+    x, y = rig.at
+    return rig.show(Pose.TWO, n=n, at=(x, y - palms * 0.22), dt=dt, join=1.0, **hand)
+
+
+def notches(events):
+    return sum(e.notches for e in only(events, Scroll))
+
+
+def joined(cfg=CFG, dt=FRAME, **how):
+    rig = Rig(cfg=cfg, **how)
+    rig.aim(700, 450, pose=Pose.TWO, n=20, dt=dt)
+    rig.show(Pose.TWO, n=20, dt=dt, join=1.0)
+    rig.events.clear()
+    return rig
+
+
+@pytest.mark.parametrize("way", [-1, 1])
+def test_a_push_runs_while_it_is_held_and_stops_at_the_start(way):
+    rig = joined()
+    home = rig.at
+    push(rig, 0.6 * way, 10)
+    assert rig.hud.scrolling and 0.3 < rig.hud.push * way < 0.8
+    held = rig.show(Pose.TWO, n=30, join=1.0)
+    assert len(only(held, Scroll)) == 30  # every frame
+    assert all(e.notches * way > 0 for e in only(held, Scroll))  # held down: down the list
+    rig.show(Pose.TWO, n=3, at=home, join=1.0)
+    assert not rig.hud.scrolling and rig.hud.push == 0.0
+    assert only(rig.show(Pose.TWO, n=30, join=1.0), Scroll) == []
+    assert only(rig.show(Pose.TWO, n=10), Click) == []
+
+
+def test_further_is_faster_and_the_start_is_gentle():
+    speeds = []
+    for palms in (0.2, 0.4, 0.7, 1.0):
+        rig = joined()
+        push(rig, palms, 15)
+        speeds.append(notches(rig.show(Pose.TWO, n=30, join=1.0)) / (30 * FRAME / 1000))
+    assert speeds == sorted(speeds) and 0 < speeds[0] < 2
+    assert speeds[-1] == pytest.approx(CFG.scroll.speed, rel=0.1)
+
+
+def test_a_push_is_as_fast_at_any_frame_rate():
+    totals = []
+    for dt in (16, 33, 66):
+        rig = joined(dt=dt)
+        push(rig, 0.6, round(400 / dt), dt)
+        totals.append(notches(rig.show(Pose.TWO, n=round(2000 / dt), dt=dt, join=1.0)))
+    assert totals == pytest.approx([totals[0]] * 3, rel=0.05)
+
+
+@pytest.mark.parametrize("dt", [33, 66])
+def test_joining_and_going_off_at_once_is_lively(dt):
+    """The start is where the fingers met, not where they were once it was sure that they had."""
+    rig = Rig()
+    rig.aim(700, 200, pose=Pose.TWO, n=20, dt=dt)
+    x, y = rig.at
+    for u in (0.33, 0.66, 1.0):
+        rig.show(Pose.TWO, join=u, dt=dt)
+    for u in np.linspace(0, 1, round(660 / dt)):
+        rig.show(Pose.TWO, at=(x, y + 0.27 * float(u)), join=1.0, dt=dt)
+    assert 4 < -notches(rig.events) < 9
+
+
+def test_bending_the_two_fingers_pushes_too():
+    rig = joined()
+    events = [
+        e
+        for u in (0.3, 0.7, *[1.0] * 20)
+        for e in rig.show(Pose.TWO, join=1.0, tap=1.6 * u, drag=1.0)
+    ]
+    assert notches(events) < -1 and rig.hud.push < 0
+
+
+@pytest.mark.parametrize("dt", [33, 66])
+def test_fingers_that_rest_where_they_met_never_scroll(dt):
+    rig = joined(jitter=0.02, dt=dt)
+    x, y = rig.at
+    for i in range(round(60_000 / dt)):  # and sink slowly, as arms do
+        rig.show(Pose.TWO, at=(x, y + 0.1 * i * dt / 60_000), dt=dt, join=1.0)
+    assert only(rig.events, Scroll) == []
+
+
+def test_shooting_over_the_start_on_the_way_back_does_not_turn_the_page_around():
+    rig = joined()
+    x, y = rig.at
+    push(rig, 0.8, 12)
+    for palms in (0.5, 0.2, -0.05, -0.2, -0.22):
+        rig.show(Pose.TWO, at=(x, y - palms * 0.22), join=1.0)
+    rig.show(Pose.TWO, n=60, join=1.0)
+    assert all(e.notches > 0 for e in only(rig.events, Scroll)) and not rig.hud.scrolling
+
+
+@pytest.mark.parametrize("arrive", ["hand", "finger"])
+def test_fingers_that_come_up_together_scroll_and_never_click(arrive):
+    rig = Rig()
+    if arrive == "finger":
+        rig.aim(700, 450, n=20)
+    else:
+        rig.at = image_at(700, 450)
+        rig.lose(10)
+    assert only(rig.show(Pose.TWO, n=25, join=1.0), Scroll, Click) == []
+    assert notches(push(rig, 0.5, 20)) > 1
+    rig.show(n=10)
+    assert only(rig.events, Click) == [] and not rig.hud.scrolling
+    before = rig.hud.cursor
+    rig.show(at=(rig.at[0] + 0.1, rig.at[1]), n=20)
+    assert rig.hud.cursor[0] > before[0] + 50  # and it points again
+
+
+def test_flickering_poses_and_a_missing_frame_do_not_stop_a_push():
+    rig = joined()
+    push(rig, 0.6, 12)
+    for wrong in (Pose.PALM, Pose.THREE, None, Pose.POINT, Pose.FIST):
+        if wrong is None:
+            rig.lose()
+        else:
+            rig.show(wrong)
+        rig.show(Pose.TWO, n=3, join=1.0)
+        assert rig.hud.scrolling
+    assert only(rig.events, Click) == []
+
+
+def test_losing_the_hand_or_the_mode_stops_a_push_at_once():
+    rig = joined()
+    push(rig, 0.6, 12)
+    assert rig.lose(10) == [] and not rig.hud.scrolling and rig.hud.push == 0.0
+    rig = joined()
+    push(rig, 0.6, 12)
+    rig.r.keyboard(True, "voice")
+    assert only(rig.show(Pose.TWO, n=10, join=1.0), Scroll) == [] and not rig.hud.scrolling
+
+
+def test_an_open_palm_with_all_fingers_together_does_not_scroll():
+    rig = Rig()
+    together = puppet.hand(Pose.PALM)
+    shift = together.image[8, 0] - together.image[12, 0]
+    for i in range(60):
+        moved = HandFrame(0, together.image.copy(), together.world)
+        moved.image[9:13, 0] += 0.6 * shift
+        moved.image[:, 1] += 0.1 * math.sin(i / 5)
+        rig.feed(moved)
+    assert only(rig.events, Scroll, Click) == []
+
+
+# --------------------------------------------------------------- leaving, and hands that type
+
+
+@pytest.mark.parametrize("mode", list(Mode))
+@pytest.mark.parametrize(
+    ("side", "at"),
+    [("bottom", (0.5, 0.75)), ("left", (0.02, 0.4)), ("right", (0.98, 0.4)), ("top", (0.5, 0.02))],
+)
+def test_the_hand_is_said_to_leave_before_it_is_lost(mode, side, at):
+    rig = Rig(mode)
+    rig.show(at=(0.5, 0.4), n=3)
+    assert rig.hud.leaving is None
+    rig.show(at=at, n=3)
+    assert rig.hud.leaving == (None if mode is Mode.ASLEEP else side)
+    rig.show(at=tuple(np.add(at, np.sign(np.subtract((0.5, 0.4), at)) * 0.01)))
+    assert rig.hud.leaving == (None if mode is Mode.ASLEEP else side)  # it does not flicker
+    rig.show(at=(0.5, 0.4), n=8)
+    assert rig.hud.leaving is None
+    rig.show(at=at, n=8)
+    rig.lose()
+    assert rig.hud.leaving is None
+
+
+def test_typing_with_an_open_hand_never_hides_the_keyboard():
+    rng = np.random.default_rng(3)
+    rig = Rig(Mode.TYPE)
+    space = layout.SPECIALS[layout.SPACE][:2]
+    for i in range(40):
+        a = np.array(rig.at)
+        key = space if i % 2 else layout.PAD[list("qwertyuiop")[i // 2 % 10]]
+        b = np.array(image_at_key(key))
+        for u in np.linspace(0, 1, int(rng.integers(5, 9)))[1:]:
+            rig.show(Pose.PALM, at=tuple(a + (b - a) * u))
+        rig.show(Pose.PALM, n=5)
+        dip(rig, 165, pose=Pose.PALM, drag=0.3)
+    assert only(rig.events, ModeChanged) == [] and len(only(rig.events, KeyTap)) > 30
+
+
+def test_the_loosely_curled_hand_of_a_resting_typist_does_not_sleep():
+    rig = Rig(Mode.TYPE)
+    rig.show(n=5)
+    loose = puppet.hand(Pose.FIST)
+    for tip in (8, 12, 16, 20):
+        loose.world[tip] += 0.35 * (loose.world[tip] - loose.world[0])
+    assert poses.pose(loose.world) is Pose.FIST and not poses.clenched(loose.world)
+    for _ in range(60):
+        assert rig.feed(loose) == []
 
 
 # -------------------------------------------------------------------------------- keyboard
@@ -646,7 +943,7 @@ def test_whatever_the_hand_does_events_fit_the_mode(seed):
                 x, y = hud.pen
                 assert left - 1e-9 <= x <= right + 1e-9 and top - 1e-9 <= y <= bottom + 1e-9
     assert all(seen.get(k, 0) for k in (Click, Scroll, KeyTap, ModeChanged, MoveTo)), seen
-    assert buttons == {None, "left", "right"}
+    assert {None, "left"} <= buttons <= {None, "left", "right"}
 
 
 @pytest.mark.parametrize("mode", [Mode.POINT, Mode.TYPE])
@@ -735,7 +1032,7 @@ class Pair:
                 None
                 if side in lost
                 else puppet.hand(
-                    at=image_at_key(self.keys[side]),
+                    at=image_at_key(self.keys[side], size=0.18),
                     tap=taps.get(side, 0.0),
                     left=side == "left",
                     size=0.18,
@@ -831,11 +1128,3 @@ def test_a_tap_says_where_it_was_aimed():
     rig.show(at=image_at_key((x + 0.3, y - 0.2)), n=20)
     (tap,) = only(rig.tap(), KeyTap)
     assert tap.key == "g" and tap.at == pytest.approx((x + 0.3, y - 0.2), abs=0.05)
-
-
-@pytest.mark.parametrize("x", [(0.2, 0.8), (0.0, 1.0), (0.05, 0.5), (0.6, 0.98), (0.3, 0.75)])
-def test_the_keyboard_box_stays_in_the_picture(x):
-    box = keyboard_box(dataclasses.replace(CFG, reach=dataclasses.replace(CFG.reach, x=x)))
-    assert min(x[0], 0.03) - 1e-9 <= box.x[0] <= x[0] + 1e-9
-    assert x[1] - 1e-9 <= box.x[1] <= max(x[1], 0.97) + 1e-9
-    assert box.y == CFG.reach.y

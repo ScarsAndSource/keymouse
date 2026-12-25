@@ -1,9 +1,9 @@
 """Gate 1: how fast do your camera and this machine really turn a hand into 21 points?
 
-    python -m keymouse.tools.latency [--seconds 20] [--window] [--video] [--both]
+    python -m keymouse.tools.latency [--seconds 20] [--window] [--video]
 
-Run it with everything else you normally have open. Hold your hand in view: finding no hand is a
-different, cheaper job than tracking one. Nothing is ever saved.
+Run it with everything else you normally have open. Hold one hand in view, and the second one as
+well for the last half: that is what typing asks of this computer. Nothing is ever saved.
 """
 
 import argparse
@@ -25,6 +25,7 @@ GATE_FPS = 28.0
 GATE_P95_MS = 30.0
 LOW_FPS = 25.0  # below this a quick tap falls between two frames
 MIN_HAND_SHARE = 0.5  # fewer frames with a hand than this and the run proves nothing
+MIN_FRAMES = 10  # fewer than this say nothing about their latency
 WARMUP_MS = 1000  # exposure settles, models load their caches
 NO_CAMERA_MS = 10_000
 
@@ -50,6 +51,8 @@ class Report:
     hand_share: float
     nominal_fps: int
     steady: bool = True  # [camera] steady_fps
+    one: tuple[float, float] | None = None  # p50 and p95 with one hand in view
+    two: tuple[float, float] | None = None  # and with two; None: too few such frames
 
     @property
     def verdict(self) -> str:
@@ -71,13 +74,32 @@ class Report:
             f"(asked for: {self.nominal_fps})",
             f"latency p50 {self.p50_ms:.0f} ms, p95 {self.p95_ms:.0f} ms, "
             f"hand in view {self.hand_share:.0%} of the time",
+            _of("one hand ", self.one),
+            _of("two hands", self.two),
             f"gate 1 ({GATE_FPS:.0f} fps, p95 under {GATE_P95_MS:.0f} ms): {self.verdict}",
         ]
         if self.verdict == "NO HAND":
             lines.append("Hold your hand in view for the whole run and try again.")
+        elif self.verdict == "PASS":
+            lines.append("Good: camera and computer keep up with your hands.")
+        elif self.p95_ms >= GATE_P95_MS and self.p50_ms <= 1000 / LOW_FPS:
+            lines.append("Now and then this computer is late: close what keeps it busy.")
         if self.fps < LOW_FPS:
             lines.append(f"That is under {LOW_FPS:.0f}: quick taps will be missed. {self._advice}")
         return "\n".join(lines)
+
+
+def _of(who: str, ms: tuple[float, float] | None) -> str:
+    if ms is None:
+        return f"  {who}: not in view for long enough"
+    return f"  {who}: half of the frames within {ms[0]:.0f} ms, 95 of 100 within {ms[1]:.0f} ms"
+
+
+def _spread(looks: Sequence[Look]) -> tuple[float, float] | None:
+    if len(looks) < MIN_FRAMES:
+        return None
+    p50, p95 = np.percentile([k.latency_ms for k in looks], [50, 95])
+    return float(p50), float(p95)
 
 
 def summarize(looks: Sequence[Look], nominal_fps: int, steady: bool = True) -> Report | None:
@@ -86,14 +108,16 @@ def summarize(looks: Sequence[Look], nominal_fps: int, steady: bool = True) -> R
         return None
     looks = [k for k in looks if k.t_ms - looks[0].t_ms >= WARMUP_MS]
     frames = [k for k in looks if not math.isnan(k.latency_ms)]
-    if len(frames) < 10:
+    if len(frames) < MIN_FRAMES:
         return None
-    with_hand = [k.latency_ms for k in frames if k.hand]
-    p50, p95 = np.percentile(with_hand or [k.latency_ms for k in frames], [50, 95])
+    with_hand = [k for k in frames if k.hand]
+    p50, p95 = np.percentile([k.latency_ms for k in with_hand or frames], [50, 95])
     return Report(
         fps=(len(frames) - 1) * 1000 / (looks[-1].t_ms - looks[0].t_ms),
         p50_ms=float(p50),
         p95_ms=float(p95),
+        one=_spread([k for k in with_hand if not k.other]),
+        two=_spread([k for k in with_hand if k.other]),
         hand_share=len(with_hand) / len(frames),
         nominal_fps=nominal_fps,
         steady=steady,
@@ -161,7 +185,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--window", action="store_true", help="draw the 21 points on black")
     parser.add_argument("--video", action="store_true", help="draw them over the camera picture")
-    parser.add_argument("--both", action="store_true", help="two hands, as at the keyboard")
     args = parser.parse_args(argv)
     cfg = every_frame(config.load())
     camera = Camera(cfg.camera)
@@ -180,8 +203,11 @@ def main(argv: list[str] | None = None) -> int:
             cv2.putText(canvas, text, (16, 32), cv2.FONT_HERSHEY_DUPLEX, 0.7, AURUM, 1, cv2.LINE_AA)
         return show("KEYMOUSE latency", canvas)
 
-    print(f"Measuring for {args.seconds:.0f} s. Hold your hand in view.")
-    looks = watch(peek, cfg, asleep=lambda: False, stop=threading.Event(), both=lambda: args.both)
+    print(
+        f"Measuring for {args.seconds:.0f} s. Hold one hand in view, and both for the last half.",
+        flush=True,
+    )
+    looks = watch(peek, cfg, asleep=lambda: False, stop=threading.Event(), both=lambda: True)
     try:
         draws = args.window or args.video
         seen = measure(looks, args.seconds, draw if draws else lambda look: True)

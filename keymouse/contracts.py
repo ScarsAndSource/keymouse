@@ -148,6 +148,10 @@ class HudFrame:
     squeeze: float = 0.0  # 0..1: how far two fingers have joined, or a tap has gone down
     down: bool = False  # joined, or in the middle of a tap
     scrolling: bool = False
+    push: float = 0.0  # -1..1 while scrolling in "push" style: how hard, and up is positive
+    leaving: str | None = (
+        None  # "left", "right", "top", "bottom": the hand is about to be lost there
+    )
     hold: tuple[Pose, float] | None = None  # a held pose charging up, 0..1
     stroke: np.ndarray | None = None  # (n, 2) key widths, the sweep so far
     parked: bool = False  # clutch: index curled, cursor deliberately still

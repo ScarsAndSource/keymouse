@@ -23,9 +23,10 @@ clutch_px = 240          # after a clutch, this much travel re-aligns hand and c
 
 [tap]                    # the index finger dips and comes back; lengths in palm lengths
 press = 0.15             # how far the fingertip must dip
+clicks = true            # a tap also clicks where you point, away from the keyboard
 rebound = 0.4            # share of the dip it must come back
 max_ms = 450             # slower than this and it was no tap
-gap_ms = 100             # pause after a tap in which nothing counts
+gap_ms = 100             # two taps are at least this far apart, low point to low point
 
 [typing]
 two_hands = true         # the index finger of either hand types
@@ -44,9 +45,12 @@ frames = 2
 move = 0.18              # the hand moved this far while joined: a scroll, no longer a click
 click_ms = 800           # joined longer than this without moving is neither
 
-[scroll]
-notches_per_palm = 8     # moving the hand by its own length, wrist to knuckles
-natural = true           # the page follows the hand, like on a phone; false turns it around
+[scroll]                 # two fingers together, up or down
+style = "push"           # push: hold them off the start and it runs, further is faster; or "drag"
+dead = 0.12              # push: palm lengths off the start before it runs
+speed = 26               # push: wheel notches a second, one palm length off
+notches_per_palm = 8     # drag: moving the fingers by one palm length
+natural = true           # push: fingers down run down the list; drag: the page goes along
 
 [hold_ms]
 wake = 600

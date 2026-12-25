@@ -38,6 +38,7 @@ class Pointer:
 @dataclass(frozen=True, slots=True)
 class TapCfg:
     press: float
+    clicks: bool
     rebound: float
     max_ms: int
     gap_ms: int
@@ -68,6 +69,9 @@ class Join:
 
 @dataclass(frozen=True, slots=True)
 class ScrollCfg:
+    style: str
+    dead: float
+    speed: float
     notches_per_palm: float
     natural: bool
 
@@ -207,6 +211,10 @@ def from_dict(raw: dict) -> Config:
         raise ValueError("config: join.close must be below join.release")
     if not (cfg.tap.press > 0 and 0 < cfg.tap.rebound < 1):
         raise ValueError("config: tap.press must be positive and tap.rebound between 0 and 1")
+    if cfg.scroll.style not in ("push", "drag"):
+        raise ValueError('config: scroll.style must be "push" or "drag"')
+    if not (cfg.scroll.dead > 0 and cfg.scroll.speed > 0):
+        raise ValueError("config: scroll.dead and scroll.speed must be positive")
     if not 1 <= cfg.typing.widen <= 3:
         raise ValueError("config: typing.widen must be between 1 and 3")
     for axis in (cfg.reach.x, cfg.reach.y):

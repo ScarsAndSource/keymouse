@@ -6,7 +6,7 @@ import pytest
 
 from keymouse.config import SwipeCfg, TapCfg
 from keymouse.contracts import Pose
-from keymouse.reflex.filters import Grip, Hold, Leash, OneEuro, Swipe, Switch, Tap
+from keymouse.reflex.filters import Grip, Hold, Leash, OneEuro, Swipe, Tap
 
 
 def test_one_euro_is_calm_at_rest_and_quick_in_motion():
@@ -29,36 +29,7 @@ def test_one_euro_survives_repeated_and_backward_timestamps():
     assert f(50, 9.0) == 1.0
 
 
-def switch(frames=2):
-    return Switch(close=0.25, release=0.40, frames=frames)
-
-
-def feed(s, *gaps, ready=True):
-    return [s.update(g, ready) for g in gaps]
-
-
-def test_switch_needs_consecutive_frames_and_has_hysteresis():
-    s = switch()
-    assert feed(s, 0.8, 0.2, 0.3, 0.2, 0.2) == [None] * 4 + ["down"]
-    assert feed(s, 0.35, 0.39, 0.5, 0.3, 0.5, 0.5) == [None] * 5 + ["up"]
-
-
-def test_switch_never_closes_without_having_been_open():
-    s = switch()
-    assert feed(s, *[0.1] * 5) == [None] * 5
-    assert feed(s, 0.8, 0.1, 0.1) == [None, None, "down"]
-
-
-def test_switch_lets_go_of_a_finger_that_curls_in_and_wants_it_open_again():
-    s = switch(frames=1)
-    assert feed(s, 0.8, 0.1) == [None, "down"]
-    assert feed(s, 0.1, ready=False) == ["up"]
-    assert feed(s, 0.8, 0.1) == [None, "down"]
-
-
-# --------------------------------------------------------------------------------- taps
-
-TAP = TapCfg(press=0.15, rebound=0.4, max_ms=450, gap_ms=100)
+TAP = TapCfg(press=0.15, clicks=True, rebound=0.4, max_ms=450, gap_ms=100)
 
 
 def taps(heights, other=0.3, dt=33, ready=True, tap=None):
@@ -97,6 +68,50 @@ def test_a_nod_of_the_whole_hand_is_no_tap():
     assert taps(REST + DIP + REST, other=REST + DIP + REST) == []
     half = [0.7 - (0.7 - h) / 2 for h in REST + DIP + REST]  # neighbours always follow a little
     assert len(taps(REST + DIP + REST, other=half)) == 1
+
+
+def test_one_finger_going_along_is_no_nod_when_the_next_one_stays():
+    along = [0.7 - 0.9 * (0.7 - h) for h in REST + DIP + REST]
+    for ring, n in ((0.3, 1), (None, 0)):
+        tap = Tap(TAP)
+        third = along if ring is None else [ring] * len(along)
+        frames = zip(REST + DIP + REST, along, third, strict=True)
+        seen = [tap.update(i * 33, h, m, True, r) for i, (h, m, r) in enumerate(frames)]
+        assert sum(began is not None for began in seen) == n
+
+
+def test_the_next_dip_may_start_before_the_finger_is_back_up():
+    assert len(taps(REST + [0.45, 0.2, 0.35, 0.5, 0.3, 0.15, 0.3, 0.5, 0.3, 0.2, 0.4] + REST)) == 3
+
+
+def test_a_tap_out_of_a_sinking_finger_counts_and_the_sinking_does_not():
+    sinking = [0.7 - 0.02 * i for i in range(20)]
+    assert taps(REST + sinking + [0.3] * 12) == []
+    assert len(taps(REST + sinking + [0.2, 0.05, 0.15, 0.28] + [0.3] * 12)) == 1
+
+
+def test_a_shallow_dip_has_to_be_quick():
+    def dip(down_ms, deep):
+        way = [0.7 - deep * min(1, i * 33 / down_ms) for i in range(1, down_ms // 33 + 2)]
+        return taps(REST + way + [0.7 - deep / 2] + REST)
+
+    assert len(dip(100, 0.17)) == 1 and dip(230, 0.17) == []
+    assert len(dip(200, 0.35)) == 1  # deep and slow is somebody careful
+
+
+def test_two_taps_are_never_closer_than_a_finger_can_move():
+    quick = [0.4, 0.4, 0.7] * 2
+    assert len(taps(REST + quick + REST, dt=25)) == 1
+
+
+def test_a_finger_that_folds_away_and_springs_a_little_is_no_tap():
+    tap = Tap(TAP)
+    heights = REST + [0.4, 0.0, -0.4, -0.2, -0.1, -0.1, -0.1]
+    ready = [True] * 13 + [False] * 6
+    seen = [
+        tap.update(i * 33, h, 0.3, r) for i, (h, r) in enumerate(zip(heights, ready, strict=True))
+    ]
+    assert not any(began is not None for began in seen)
 
 
 def test_a_curled_finger_cannot_tap():

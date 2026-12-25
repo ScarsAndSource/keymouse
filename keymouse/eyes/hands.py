@@ -1,7 +1,8 @@
 """Which hand is which, from one frame to the next.
 
-MediaPipe reports hands in any order and its left and right flicker, so a hand is recognised by
-where its palm was a moment ago. The label only stretches how far a hand may have jumped.
+A landmarker that follows a hand from frame to frame knows it better than anything else. A hand it
+has just found is recognised by where a palm was a moment ago; its left and right flicker, so that
+label only stretches how far a hand may have jumped.
 """
 
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ LEAP = 0.4  # how far a hand may turn up from where it was, plus one for every L
 LEAP_MS = 150
 LEAP_MAX = 1.0  # all of this counts double when the label agrees
 STRANGER = 0.5  # what a different left or right label counts for when two hands are matched
+FOLLOWED = 1.2  # no followed hand gets further in a frame: the model has slipped onto another one
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +29,7 @@ class Seen:
 
     frame: HandFrame
     side: str = ""  # "Left" or "Right", often wrong
+    after: HandFrame | None = None  # the hand of the frame before that this one was followed from
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,12 +42,18 @@ class _Spot:
     def far(self, old: "_Spot") -> float:
         return dist(self.at, old.at) / max(self.palm, old.palm, 1e-6)
 
+    def follows(self, old: "_Spot") -> bool:
+        return self.seen.after is old.seen.frame and self.far(old) <= FOLLOWED
+
     def cost(self, old: "_Spot") -> float:
+        if self.follows(old):
+            return 0.0
         return self.far(old) + STRANGER * (self.seen.side != old.seen.side)
 
     def could_be(self, old: "_Spot") -> bool:
         reach = min(LEAP + (self.t_ms - old.t_ms) / LEAP_MS, LEAP_MAX)
-        return self.far(old) <= reach * (2 if self.seen.side == old.seen.side else 1)
+        reach *= 2 if self.seen.side == old.seen.side else 1
+        return self.follows(old) or self.far(old) <= reach
 
 
 def _spot(seen: Seen, t_ms: int, aspect: float) -> _Spot:
@@ -52,6 +61,11 @@ def _spot(seen: Seen, t_ms: int, aspect: float) -> _Spot:
     palm = [p[i] for i in (0, 5, 9, 13, 17)]
     centre = (sum(x for x, _ in palm) / 5, sum(y for _, y in palm) / 5)
     return _Spot(seen, centre, max(dist(p[0], p[9]), dist(p[5], p[17])), t_ms)
+
+
+def apart(a: Seen, b: Seen, aspect: float) -> float:
+    """Between two palms, in palm lengths."""
+    return _spot(a, 0, aspect).far(_spot(b, 0, aspect))
 
 
 class Hands:
@@ -73,20 +87,6 @@ class Hands:
         self._hand = hand or self._hand
         self._other = other or self._other
         return hand and hand.seen.frame, other and other.seen.frame
-
-    def holds(self, seen: list[Seen], t_ms: int, aspect: float) -> bool:
-        """Is the hand in charge among these?"""
-        return self._hand is not None and any(
-            _spot(s, t_ms, aspect).could_be(self._hand) for s in seen
-        )
-
-    def around(self, aspect: float) -> tuple[float, float, float, float] | None:
-        """Left, top, right and bottom of the hand in charge with room to move, 0..1."""
-        if self._hand is None:
-            return None
-        points, room = self._hand.seen.frame.image, 0.6 * self._hand.palm
-        (left, top), (right, bottom) = points[:, :2].min(0), points[:, :2].max(0)
-        return left - room / aspect, top - room, right + room / aspect, bottom + room
 
     def _expire(self, t_ms: int) -> None:
         if self._other and t_ms - self._other.t_ms > GRACE_MS:

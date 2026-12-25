@@ -60,3 +60,23 @@ def test_it_is_a_right_hand_in_a_mirrored_picture():
 def test_jitter_is_repeatable():
     a, b, c = (puppet.hand(jitter=0.02, seed=s).image for s in (1, 1, 2))
     assert (a == b).all() and (a != c).any()
+
+
+def test_a_pose_turns_into_another_one_and_the_palm_stays():
+    a, b = puppet.hand(Pose.PALM), puppet.hand(Pose.FIST)
+    assert puppet.hand(Pose.PALM, into=Pose.FIST).image == pytest.approx(a.image, abs=1e-6)
+    assert puppet.hand(Pose.PALM, into=Pose.FIST, turn=1).image == pytest.approx(b.image, abs=1e-6)
+
+
+def test_the_other_fingers_go_along_less_and_less():
+    up, down = (flat(puppet.hand(Pose.PALM, tap=u, drag=0.5)) for u in (0, 1))
+    sinks = [down[tip][1] - up[tip][1] for tip in (8, 12, 16, 20)]
+    assert sinks == sorted(sinks, reverse=True) and sinks[-1] > 0
+
+
+def test_tremor_is_slow_noise_of_the_right_size():
+    tremor = puppet.Tremor(0.012, memory_ms=40, seed=3)
+    off = np.array([tremor.at(t).ravel() for t in range(0, 20_000, 33)])
+    assert off.std() == pytest.approx(0.012, rel=0.05)
+    after = (off[1:] * off[:-1]).mean() / off.var()
+    assert after == pytest.approx(np.exp(-33 / 40), abs=0.05)

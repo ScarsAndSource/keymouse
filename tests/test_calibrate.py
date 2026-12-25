@@ -19,7 +19,7 @@ def joining(closed=0.1, opened=0.7, times=6, noise=0.0, seed=0):
     return clean + np.random.default_rng(seed).normal(0, noise, len(clean))
 
 
-def loop(x=(0.25, 0.75), y=(0.2, 0.6), n=300):
+def loop(x=(0.25, 0.75), y=(0.1, 0.56), n=300):
     a = np.linspace(0, 4 * math.pi, n)
     centre, radius = (x[0] + x[1]) / 2, (x[1] - x[0]) / 2
     middle, height = (y[0] + y[1]) / 2, (y[1] - y[0]) / 2
@@ -97,7 +97,7 @@ def test_unconvincing_taps_are_refused():
 def test_reach_is_the_traced_area():
     x, y = fit_reach(loop())
     assert x == pytest.approx((0.25, 0.75), abs=0.01)
-    assert y == pytest.approx((0.2, 0.6), abs=0.01)
+    assert y == pytest.approx((0.1, 0.56), abs=0.01)
 
 
 def test_reach_ignores_tracking_glitches():
@@ -106,7 +106,7 @@ def test_reach_ignores_tracking_glitches():
     points[5] = math.nan
     x, y = fit_reach(points)
     assert x == pytest.approx((0.25, 0.75), abs=0.02)
-    assert y == pytest.approx((0.2, 0.6), abs=0.02)
+    assert y == pytest.approx((0.1, 0.56), abs=0.02)
 
 
 @pytest.mark.parametrize(
@@ -118,10 +118,12 @@ def test_a_small_reach_grows_to_a_usable_box_inside_the_frame(points):
     for (low, high), span in zip(fit_reach(points), calibrate.MIN_SPAN, strict=True):
         assert high - low == pytest.approx(span, abs=0.002)
         assert low >= 0.05 and high <= 0.95
+    assert fit_reach(points)[1][1] <= calibrate.lowest() + 1e-3
 
 
 def test_reach_stays_off_the_edges():
-    assert fit_reach(loop((-0.1, 1.1), (0, 1))) == ((0.05, 0.95), (0.05, 0.95))
+    x, y = fit_reach(loop((-0.1, 1.1), (0, 1)))
+    assert x == (0.05, 0.95) and y == pytest.approx((0.07, 0.573), abs=1e-3)
 
 
 @pytest.mark.parametrize(
@@ -202,7 +204,7 @@ def hand(t, at=(0.5, 0.5), moving=True):
 
 
 def good_loop(t):
-    return 0.5 + 0.25 * math.cos(t / 900), 0.5 + 0.22 * math.sin(t / 900)
+    return 0.5 + 0.25 * math.cos(t / 900), 0.33 + 0.24 * math.sin(t / 900)
 
 
 def perform(at=good_loop, moving=True):
@@ -227,8 +229,24 @@ def test_a_session_measures_everything():
     assert changes["join"]["release"] == pytest.approx(0.37, abs=0.03)
     assert 0.1 < changes["tap"]["press"] <= 0.3
     assert changes["reach"]["x"] == pytest.approx([0.25, 0.75], abs=0.02)
-    assert changes["reach"]["y"] == pytest.approx([0.28, 0.72], abs=0.02)
+    assert changes["reach"]["y"] == pytest.approx([0.09, 0.57], abs=0.02)
     assert len(lines) == 3
+
+
+def test_places_where_the_wrist_is_out_of_the_picture_do_not_count():
+    session, canvas = Session(), np.zeros((480, 640, 3), np.uint8)
+    for look in perform(lambda t: (0.5 + 0.25 * math.cos(t / 900), 0.55 + 0.4 * math.sin(t / 900))):
+        session.feed(look)
+        draw(canvas, session, look)
+        if session.done:
+            break
+    assert session.points and max(y for _, y in session.points) < 0.75
+
+
+def test_a_hand_too_near_is_told_so():
+    session = Session()
+    session.palms = [0.4] * 100
+    assert "close to the camera" in session.result(config.load(config.DEFAULTS))[1][-1]
 
 
 def test_a_lazy_session_keeps_the_defaults_and_says_so():

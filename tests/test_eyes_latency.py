@@ -24,6 +24,16 @@ def test_a_healthy_run_passes():
     assert "PASS" in str(report) and "light" not in str(report)
 
 
+def test_one_and_two_hands_are_counted_apart():
+    looks = run(200, latency_ms=8)
+    looks[120:] = [Look(k.t_ms, k.hand, 12.0, HAND) for k in looks[120:]]
+    report = summarize(looks, 30)
+    assert (report.one, report.two) == ((8, 8), (12, 12))
+    assert "95 of 100 within 12 ms" in str(report) and "keep up" in str(report)
+    assert summarize(run(200), 30).two is None
+    assert "two hands: not in view" in str(summarize(run(200), 30))
+
+
 def test_the_real_rate_is_printed_and_half_of_it_blames_the_light():
     report = summarize(run(200, step_ms=64), 30)
     assert report.verdict == "FAIL"
@@ -49,6 +59,7 @@ def test_slow_tail_fails():
     assert report.p50_ms == 20
     assert report.p95_ms > 30
     assert report.verdict == "FAIL"
+    assert "late" in str(report)
 
 
 def test_stalls_cost_frame_rate_not_latency():
@@ -128,7 +139,6 @@ def test_main_end_to_end_without_a_camera_or_a_screen(monkeypatch, capsys, tmp_p
     assert (shown[0][0, 0] == 0).all()  # black: no camera picture unless asked for
     assert main(["--seconds", "2", "--video"]) == 0
     assert (shown[-1][0, 0] == 40).all()
-    assert main(["--seconds", "2", "--both"]) == 0
-    assert wanted == [False, False, False, True]
-    assert closed == [True] * 4
+    assert wanted == [True] * 3  # as at the keyboard
+    assert closed == [True] * 3
     assert list(tmp_path.iterdir()) == []

@@ -24,6 +24,7 @@ from keymouse import config
 from keymouse.eyes.camera import Camera
 from keymouse.eyes.landmarker import Look, watch
 from keymouse.reflex import poses
+from keymouse.reflex.reach import SIDE, SPAN, TOP, WRIST, lowest
 from keymouse.tools.latency import AURUM, DIM, FROST, draw_hand, every_frame, show
 
 # ---------------------------------------------------------------------------
@@ -40,10 +41,11 @@ RELEASE_AT = 0.5
 DIP = 0.06  # palm lengths: less than this is not a tap but a tremor
 PRESS_AT = 0.45  # share of your lazier taps that has to be reached
 PRESS = (0.1, 0.3)  # below this the camera was too slow to see your taps, or they were noise
-MIN_SPAN = (0.45, 0.4)  # a smaller reach box makes the cursor twitchy and the keys tiny
+MIN_SPAN = (0.45, SPAN)  # a smaller reach box makes the cursor twitchy and the keys tiny
 MOVED = 0.1  # less travel than this on either axis and nothing was traced
 SLOW_FPS = 25
-EDGE = (0.05, 0.95)  # beyond this, parts of the hand leave the picture
+EDGES = SIDE, (TOP, lowest())  # beyond this, parts of the hand leave the picture
+NEAR = 0.32  # frame heights: with a longer palm the hand is too close to the camera
 
 
 def fit_join(apart_gaps, joining_gaps) -> tuple[float, float] | None:
@@ -99,7 +101,7 @@ def fit_reach(points) -> tuple[tuple[float, float], tuple[float, float]] | None:
     low, high = np.percentile(points, [5, 95], axis=0)
     if (high - low < MOVED).any():
         return None
-    x, y = (_range(a, b, span) for a, b, span in zip(low, high, MIN_SPAN, strict=True))
+    x, y = (_range(*axis) for axis in zip(low, high, MIN_SPAN, EDGES, strict=True))
     return x, y
 
 
@@ -108,11 +110,11 @@ def _clean(values) -> np.ndarray:
     return values[np.isfinite(values)]
 
 
-def _range(low: float, high: float, span: float) -> tuple[float, float]:
-    """Inside EDGE and at least span wide, moved as little as possible."""
-    low, high = np.clip((low, high), *EDGE)
+def _range(low: float, high: float, span: float, edge: tuple[float, float]) -> tuple[float, float]:
+    """Inside edge and at least span wide, moved as little as possible."""
+    low, high = np.clip((low, high), *edge)
     if high - low < span:
-        middle = min(max((low + high) / 2, EDGE[0] + span / 2), EDGE[1] - span / 2)
+        middle = min(max((low + high) / 2, edge[0] + span / 2), edge[1] - span / 2)
         low, high = middle - span / 2, middle + span / 2
     return round(float(low), 3), round(float(high), 3)
 
@@ -186,7 +188,7 @@ STEPS = (
     Step("apart", "Hold up index and middle finger, apart", 3000),
     Step("join", "Join them and part them, once a second", 8000),
     Step("tap", "Tap the air with your index finger, once a second", 8000),
-    Step("reach", "Trace the edge of what you reach with ease", 12000),
+    Step("reach", "Circle where your hand moves with ease, wrist in view", 12000),
 )
 
 
@@ -199,6 +201,8 @@ class Session:
         default_factory=lambda: {"apart": [], "join": [], "tap": []}
     )
     points: list[tuple[float, float]] = field(default_factory=list)
+    palms: list[float] = field(default_factory=list)
+    leaving: bool = False  # the wrist is out of the picture, so this place does not count
     index: int = 0
     spent_ms: int = 0  # in this step
     missing_ms: int = 0  # since the hand was last seen
@@ -230,14 +234,16 @@ class Session:
             self.missing_ms += passed
             return
         self.missing_ms = 0
+        self.leaving = float(look.hand.image[0, 1]) > WRIST + 0.05
         self.spent_ms += passed
         if self.spent_ms < READ_MS:
             return
+        p = poses.flat(look.hand.image, self.aspect)
         if self.step.name == "reach":
-            image = look.hand.image
-            self.points.append((float(image[8, 0]), float(image[8, 1])))
+            if not self.leaving:
+                self.points.append((p[8][0] / self.aspect, p[8][1]))
         else:
-            p = poses.flat(look.hand.image, self.aspect)
+            self.palms.append(poses.size(p))
             tap = self.step.name == "tap"
             value = poses.lift(p, look.hand.world.tolist()) if tap else poses.gap(p)
             self.samples[self.step.name].append(value)
@@ -277,6 +283,10 @@ class Session:
                 f"reach: kept x {x0:.2f}-{x1:.2f}, y {y0:.2f}-{y1:.2f}. "
                 "Draw a big slow loop around the area you reach."
             )
+        if self.palms and float(np.median(self.palms)) > NEAR:
+            lines.append(
+                "Your hand is very close to the camera. A little further away works better."
+            )
         return changes, lines
 
 
@@ -290,6 +300,8 @@ def draw(canvas: np.ndarray, session: Session, look: Look) -> None:
     if session.step is None:
         return
     text = session.step.text if look.hand else "Show me your hand"
+    if look.hand and session.leaving:
+        text = "Higher: your wrist has left the picture"
     cv2.putText(canvas, text, (20, 36), cv2.FONT_HERSHEY_DUPLEX, 0.6, FROST, 1, cv2.LINE_AA)
     count = f"{session.index + 1} of {len(STEPS)}"
     cv2.putText(canvas, count, (20, height - 28), cv2.FONT_HERSHEY_DUPLEX, 0.5, DIM, 1, cv2.LINE_AA)

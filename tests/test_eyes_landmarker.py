@@ -1,5 +1,7 @@
 import math
+import sys
 import threading
+from concurrent.futures import Future
 
 import cv2
 import numpy as np
@@ -7,9 +9,10 @@ import pytest
 
 from keymouse import config
 from keymouse.contracts import HandFrame
+from keymouse.eyes import landmarker as landmarker_module
 from keymouse.eyes.camera import now_ms
 from keymouse.eyes.hands import GRACE_MS, Seen
-from keymouse.eyes.landmarker import RETRY_MS, watch
+from keymouse.eyes.landmarker import SEARCH_MS, Landmarker, Picture, watch
 
 CFG = config.load(config.DEFAULTS)
 STRIDE = CFG.camera.idle_stride
@@ -35,15 +38,33 @@ class FakeLandmarker:
         self.stamps = []
         self.closed = 0
 
-    def find(self, frame, t_ms, within=None):
+    def find(self, picture, t_ms):
         self.stamps.append(t_ms)
-        return [hand_at(0.5, t_ms)] if self.sees(len(self.stamps)) else []
+        return hand_at(0.5, t_ms) if self.sees(len(self.stamps)) else None
 
     def forget(self):
         pass
 
     def close(self):
         self.closed += 1
+
+
+class AtOnce:
+    """The helper thread, but done before submit() returns."""
+
+    def __init__(self, *_):
+        pass
+
+    def submit(self, run, *args):
+        job = Future()
+        try:
+            job.set_result(run(*args))
+        except Exception as e:
+            job.set_exception(e)
+        return job
+
+    def shutdown(self):
+        pass
 
 
 def hand_at(x, t_ms=0, side="Left"):
@@ -55,11 +76,10 @@ def hand_at(x, t_ms=0, side="Left"):
 
 
 def play(shots, landmarker, asleep=lambda: False, cfg=CFG):
-    """The same landmarker in both roles."""
+    """One hand wanted. The same landmarker twice, the second never at work."""
     stop = threading.Event()
-    return list(
-        watch(FakeCamera(shots, stop), cfg, asleep, stop, open_landmarker=lambda n: landmarker)
-    )
+    camera = FakeCamera(shots, stop)
+    return list(watch(camera, cfg, asleep, stop, lambda: False, lambda: landmarker))
 
 
 def frames(n, start=1000):
@@ -86,7 +106,7 @@ def test_waking_up_restores_the_full_rate_at_once():
 
 def test_awake_without_a_hand_every_frame_counts_too():
     back = 50
-    looks = play(frames(60), FakeLandmarker(lambda n: n >= back))
+    looks = play(frames(60), FakeLandmarker(lambda n: n >= back))  # one search a frame
     assert len(looks) == 60
     assert [bool(k.hand) for k in looks] == [False] * (back - 1) + [True] * (60 - back + 1)
 
@@ -119,7 +139,7 @@ def test_landmarker_is_closed_on_early_exit_and_on_errors():
     fake = FakeLandmarker()
     stop = threading.Event()
     looks = watch(
-        FakeCamera(frames(5), stop), CFG, lambda: False, stop, open_landmarker=lambda n: fake
+        FakeCamera(frames(5), stop), CFG, lambda: False, stop, open_landmarker=lambda: fake
     )
     next(looks)
     looks.close()
@@ -134,38 +154,69 @@ def test_landmarker_is_closed_on_early_exit_and_on_errors():
     assert broken.closed == 2
 
 
+def test_it_is_ahead_of_other_programs_only_while_it_runs():
+    kernel = landmarker_module.ctypes.WinDLL("kernel32")
+    kernel.GetCurrentProcess.restype = landmarker_module.wintypes.HANDLE
+    kernel.GetPriorityClass.argtypes = [landmarker_module.wintypes.HANDLE]
+    state = lambda: (kernel.GetPriorityClass(kernel.GetCurrentProcess()), sys.getswitchinterval())  # noqa: E731
+    before = state()
+    stop = threading.Event()
+    looks = watch(
+        FakeCamera(frames(5), stop), CFG, lambda: False, stop, lambda: False, FakeLandmarker
+    )
+    next(looks)
+    during = state()
+    looks.close()
+    assert during[1] < before[1]
+    assert during[0] == (0x8000 if before[0] == 0x20 else before[0])
+    assert state() == pytest.approx(before)
+
+
 class Scene:
     """Hands in a room. Its landmarkers behave like the real ones: they follow what they have,
     start with the most conspicuous hand, and stay blind for a frame when that hand is gone."""
 
     def __init__(self, room):
         self.room = room  # per frame: {name: x}, most conspicuous first
-        self.hidden = ()  # hands that can be followed but not found
         self.n = -1
-        self.calls = []
+        self.finds = []  # per call: frame, which landmarker, whether it had a hand to follow
+        self.opened = 0
 
-    def open(self, hands):
+    def picture(self, frame):
         scene = self
 
         class Fake:
-            following: tuple = ()
+            hidden = None
 
-            def find(self, frame, t_ms, within=None):
-                scene.calls.append((scene.n, hands))
-                now = scene.room[scene.n]
-                left, right = within[::2] if within else (0, 1)
-                kept = [h for h in self.following if h in now]
-                if len(self.following) < hands:
-                    kept += [
-                        h
-                        for h, x in now.items()
-                        if h not in kept and h not in scene.hidden and left < x < right
-                    ]
-                self.following = tuple(kept[:hands])
-                return [hand_at(now[h], t_ms, SIDES[h]) for h in self.following]
+            def __init__(self):
+                self.n = scene.n
+
+            def without(self, hand):
+                copy = Fake()
+                copy.hidden = hand.image[8, 0]
+                return copy
+
+        return Fake()
+
+    def open(self):
+        scene, me = self, self.opened
+        self.opened += 1
+
+        class Fake:
+            on = None
+
+            def find(self, picture, t_ms):
+                scene.finds.append((scene.n, me, self.on is not None))
+                now = scene.room[picture.n]
+                if self.on is None:
+                    free = [h for h, x in now.items() if abs(x - (picture.hidden or -1)) > 0.05]
+                    self.on = free[0] if free else None
+                elif self.on not in now:
+                    self.on = None
+                return hand_at(now[self.on], t_ms, SIDES[self.on]) if self.on else None
 
             def forget(self):
-                self.following = ()
+                self.on = None
 
             def close(self):
                 pass
@@ -182,10 +233,11 @@ class Scene:
                 self.n += 1
                 return camera.latest(timeout_s)
 
-        looks = watch(
-            Counting(), CFG, lambda: False, stop, lambda: both(self.n), open_landmarker=self.open
-        )
-        return [(self._name(k.hand), self._name(k.other)) for k in looks]
+        looks = watch(Counting(), CFG, lambda: False, stop, lambda: both(self.n), self.open)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(landmarker_module, "ThreadPoolExecutor", AtOnce)
+            patch.setattr(landmarker_module, "Picture", self.picture)
+            return [(self._name(k.hand), self._name(k.other)) for k in looks]
 
     def _name(self, hand):
         if hand is None:
@@ -197,27 +249,69 @@ class Scene:
 SIDES = {"a": "Left", "b": "Right"}
 GRACE = GRACE_MS // 33 + 1  # frames until another hand takes over
 A, B, AB, BA = {"a": 0.3}, {"b": 0.8}, {"a": 0.3, "b": 0.8}, {"b": 0.8, "a": 0.3}
+always, never = lambda n: True, lambda n: False
 
 
-def test_pointing_uses_only_the_fast_landmarker_and_never_reports_a_second_hand():
+def test_pointing_uses_one_landmarker_and_never_reports_a_second_hand():
     scene = Scene([AB] * 20)
     assert scene.play() == [("a", None)] * 20
-    assert scene.calls == [(n, 1) for n in range(20)]
+    assert scene.finds == [(n, 0, n > 0) for n in range(20)]
 
 
 def test_the_second_hand_appears_with_the_keyboard_and_nothing_is_lost_on_the_way():
-    scene = Scene([A] * 3 + [BA] * 27)
-    seen = scene.play(both=lambda n: n // 5 % 2 == 1)
-    want = [("a", "b" if n // 5 % 2 else None) for n in range(30)]
+    seen = Scene([A] * 3 + [BA] * 27).play(both=lambda n: n // 5 % 2 == 1)
+    want = [("a", "b" if n // 5 % 2 and n % 5 else None) for n in range(30)]
     assert seen == want  # b is the more conspicuous one, and still never takes over
+
+
+@pytest.mark.parametrize("comes", [10, 11, 12])
+def test_a_second_hand_is_found_within_100_ms_and_then_followed_in_every_frame(comes):
+    scene = Scene([A] * comes + [BA] * 20)
+    seen = scene.play(always)
+    first = seen.index(("a", "b"))
+    assert first - comes <= 3
+    assert seen == [("a", None)] * first + [("a", "b")] * (comes + 20 - first)
+
+
+def test_looking_for_a_second_hand_is_not_done_in_every_frame():
+    scene = Scene([A] * 60)
+    scene.play(always)
+    looked = [n for n, _, had in scene.finds if not had][1:]
+    assert min(b - a for a, b in zip(looked, looked[1:], strict=False)) * 33 >= SEARCH_MS
+    assert sum(had for *_, had in scene.finds) == 59
+
+
+def test_a_search_that_takes_long_delays_nobody():
+    held, stop = threading.Event(), threading.Event()
+    left = [FakeLandmarker(), FakeLandmarker()]
+    slow = left[1]
+    find = slow.find
+    slow.find = lambda *args: held.wait(5) and find(*args)
+    looks = watch(
+        FakeCamera(frames(9), stop), CFG, lambda: False, stop, open_landmarker=lambda: left.pop(0)
+    )
+    seen = [next(looks) for _ in range(8)]
+    held.set()
+    looks.close()
+    assert all(k.hand and not k.other for k in seen) and not slow.stamps[1:]
 
 
 def test_a_dropout_does_not_promote_the_other_hand():
     room = [AB] * 5 + [B] * 6 + [BA] * 5
-    seen = Scene(room).play(both=lambda n: True)
-    assert seen == [("a", "b")] * 5 + [(None, "b")] * 6 + [("a", "b")] * 5
+    seen = Scene(room).play(always)
+    assert (
+        seen
+        == [("a", None)] + [("a", "b")] * 4 + [(None, "b")] * 6 + [(None, "b")] + [("a", "b")] * 4
+    )
     seen = Scene(room).play()
-    assert seen == [("a", None)] * 5 + [(None, None)] * 6 + [("a", None)] * 5
+    assert seen == [("a", None)] * 5 + [(None, None)] * 7 + [("a", None)] * 4
+
+
+def test_when_one_of_two_hands_leaves_the_other_goes_on():
+    for room, gone in ((B, 0), (A, 1)):
+        seen = Scene([AB] * 5 + [room] * 30).play(always)
+        stays = [pair[1 - gone] for pair in seen[5 : 5 + GRACE - 1]]
+        assert stays == ["ab"[1 - gone]] * (GRACE - 1)
 
 
 @pytest.mark.parametrize("both", [True, False])
@@ -228,21 +322,57 @@ def test_the_other_hand_takes_over_after_the_grace_period(both):
     assert gone == [None] * (GRACE - 1) + ["b"] * (30 - GRACE + 1)
     assert seen[-1] == ("b", None)
     if not both:
-        assert scene.calls[-1] == (34, 1)  # back to the fast one
+        assert [had for n, _, had in scene.finds if n > 30] == [True] * 4  # back to one
 
 
-def test_a_hand_that_can_only_be_followed_is_not_lost_to_the_switch():
-    scene = Scene([A] * 3 + [AB] * 30)
+def test_two_landmarkers_on_one_hand_let_go_of_it():
+    """b passes behind a, and its landmarker slips onto a."""
+    left = [0.8 - 0.05 * i for i in range(10)] + [0.3] * 20
+    room = [{"a": 0.3, "b": x} if x > 0.36 else {"a": 0.3, "b": 0.3} for x in left]
+    stop = threading.Event()
+    n = -1
 
-    def keyboard(n):
-        if n == 1:
-            scene.hidden = ("a",)  # from now on, such as with the wrist out of the picture
-        return n >= 5
+    class Fake:
+        def __init__(self, name):
+            self.name = name
 
-    assert scene.play(keyboard) == [("a", None)] * 33
-    tries = [n for n, hands in scene.calls if hands == 2]
-    assert tries[0] == 5 and len(tries) > 2
-    assert all(b - a >= RETRY_MS // 33 for a, b in zip(tries, tries[1:], strict=False))
+        def find(self, picture, t_ms):
+            return hand_at(room[n][self.name], t_ms, SIDES[self.name])
+
+        def forget(self):
+            pass
+
+        def close(self):
+            pass
+
+    class Counting(FakeCamera):
+        def latest(self, timeout_s):
+            nonlocal n
+            n += 1
+            return super().latest(timeout_s)
+
+    names = iter("ab")
+    camera = Counting(frames(30), stop)
+    looks = [
+        (look.hand.image[8, 0], look.other)
+        for look in watch(
+            camera, CFG, lambda: False, stop, open_landmarker=lambda: Fake(next(names))
+        )
+    ]
+    assert [x for x, _ in looks] == pytest.approx([0.3] * 30)
+    assert looks[5][1] and not any(other for _, other in looks[10:])
+
+
+def test_the_picture_goes_on_below_its_edge_and_hides_a_hand():
+    frame = np.zeros((480, 640, 3), np.uint8)
+    frame[:, 100:200] = (10, 20, 30)
+    picture = Picture(frame)
+    assert picture.rgb.shape == (640, 640, 3) and picture.stretch == pytest.approx(4 / 3)
+    assert picture.rgb[620, 640 - 150].tolist() == [30, 20, 10]  # mirrored, and RGB
+    assert picture.rgb[620, 300].tolist() == [0, 0, 0]
+    without = picture.without(hand_at(1 - 150 / 640).frame)
+    assert not without.rgb[240, 640 - 150].any() and without.rgb[40, 640 - 150].any()
+    assert picture.rgb[240, 640 - 150].any()  # the original is still whole
 
 
 def draw_hand(cx, cy):
@@ -296,13 +426,19 @@ def test_the_real_model_follows_a_drawn_hand_mirrored_and_quietly(capfd):
     assert capfd.readouterr().err == ""
 
 
-def test_the_real_model_keeps_two_drawn_hands_apart(capfd):
-    left, right = draw_hand(170, 260), draw_hand(470, 260)
+def both_of(left, right):
     both = left.copy()
     both[:, 320:] = right[:, 320:]
+    return both
+
+
+def test_the_real_model_keeps_two_drawn_hands_apart(capfd, monkeypatch):
+    monkeypatch.setattr(landmarker_module, "ThreadPoolExecutor", AtOnce)
+    left, right = draw_hand(170, 260), draw_hand(470, 260)
+    both = both_of(left, right)
     # Mirrored, `left` is at x 0.73. It comes first, so it stays in charge.
-    pictures = [left] * 2 + [both] * 8 + [right] * 2 + [both] * 3
-    keyboard = [False] * 4 + [True] * 4 + [False] * 4 + [True] * 3
+    pictures = [left] * 2 + [both] * 8 + [right] * 2 + [both] * 4
+    keyboard = [False] * 4 + [True] * 12
     n = -1
 
     class Film(FakeCamera):
@@ -316,10 +452,20 @@ def test_the_real_model_keeps_two_drawn_hands_apart(capfd):
     camera = Film(frames(len(pictures)), stop)
     looks = list(watch(camera, CFG, lambda: False, stop, lambda: keyboard[n]))
     for i, look in enumerate(looks):
-        assert (look.hand is not None) == (i not in (10, 11)), i
-        assert (look.other is not None) == keyboard[i], i
+        assert (look.hand is not None) == (i not in (10, 11, 12)), i
+        assert (look.other is not None) == (i > 4), i
         if look.hand:
             assert look.hand.image[9, 0] == pytest.approx(0.73, abs=0.04)
         if look.other:
             assert look.other.image[9, 0] == pytest.approx(0.26, abs=0.04)
     assert capfd.readouterr().err == ""
+
+
+def test_the_real_model_finds_a_hand_whose_wrist_is_below_the_picture():
+    model = Landmarker()
+    try:
+        seen = model.find(Picture(draw_hand(320, 430)), 1)  # the wrist would be at y 530
+    finally:
+        model.close()
+    assert seen.frame.image[8, :2] == pytest.approx((1 - 276 / 640, 328 / 480), abs=0.04)
+    assert seen.frame.image[0, 1] > 1
