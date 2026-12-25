@@ -25,6 +25,9 @@ FINGERS = [
 # flexion at the three joints, degrees
 STRAIGHT, CURLED = np.array((4, 6, 4)), np.array((80, 100, 55))
 TAPPING = np.array((32, 12, 4))  # what a tap adds to the index finger
+BENT = np.array((22, 38, 20))  # a relaxed typist's fingers, next to STRAIGHT
+THUMB_TAP = np.array((0.14, -0.10, -0.42))  # how far its tip goes: in, down and to the palm side
+KEY = 0.21  # palm lengths from one key to the next, for a finger that reaches out
 ALONG = (1.0, 0.6, 0.4)  # how much of `drag` reaches middle, ring and little finger
 # lean of index, middle and ring finger: standing apart, and joined
 APART, JOINED = {5: -14.0, 9: 3.0, 13: 14.0}, {5: -6.0, 9: -9.7, 13: -11.5}
@@ -73,6 +76,11 @@ def hand(
     into: Pose | None = None,
     turn: float = 0.0,
     tremor: np.ndarray | None = None,
+    strokes: tuple[float, ...] | None = None,
+    along: float = 0.0,
+    bend: float = 0.0,
+    aim: tuple[tuple[float, float], ...] | None = None,
+    roll: float = 0.0,
 ) -> HandFrame:
     """`at`: where the tip of a straight, untapping index finger lands, whatever the pose.
 
@@ -84,9 +92,18 @@ def hand(
     landmark noise (std, in palm lengths). left: the other hand, a mirror image. drag: the share of
     a tap that the middle finger goes along with, about 0.1 to 0.5 on a real hand, more on an open
     one; the ring and the little finger follow it less. Three numbers set all three fingers.
+    strokes: how far each finger has gone down to tap, thumb to little finger, besides `tap`. along:
+    the share of a stroke that the next finger goes along with; the one after that, its square.
+    bend: 1 is a typist's relaxed fingers. aim: key widths each fingertip, thumb to little finger,
+    reaches to the outside of the hand and forward. roll: degrees the hand turns in the picture,
+    its wrist going outwards. pitch 80 is a level hand, fingers at the camera.
     into, turn: 0 is still `pose`, 1 is the pose it is changing into. tremor: see Tremor.
     """
-    points, still = _joints(pose, join, tap, drag, into, turn), _joints(Pose.POINT, 0.0, 0.0)
+    points = _joints(pose, join, tap, drag, into, turn, _spread(strokes, along), bend, aim)
+    still = _joints(Pose.POINT, 0.0, 0.0)
+    if roll:
+        c, s = cos(radians(roll)), sin(radians(roll))
+        points = points @ np.array(((c, s, 0.0), (-s, c, 0.0), (0.0, 0.0, 1.0)))
     if pose is Pose.THUMB_UP:  # the fist lies on its side
         x, y = points[:, 0].copy(), points[:, 1].copy()
         points[:, 0], points[:, 1] = y, -x
@@ -136,8 +153,25 @@ class Tremor:
         return self._off
 
 
+def _spread(strokes, along: float) -> list[float]:
+    """What the strokes of all fingers do to each of them."""
+    if strokes is None:
+        return [0.0] * 5
+    four = strokes[1:]
+    went = [max(s * along ** abs(f - g) for g, s in enumerate(four)) for f in range(4)]
+    return [strokes[0], *went] if along else list(strokes)
+
+
 def _joints(
-    pose: Pose, join: float, tap: float, drag=0.0, into: Pose | None = None, turn: float = 0.0
+    pose: Pose,
+    join: float,
+    tap: float,
+    drag=0.0,
+    into: Pose | None = None,
+    turn: float = 0.0,
+    strokes: list[float] | None = None,
+    bend: float = 0.0,
+    aim=None,
 ) -> np.ndarray:
     """All 21 points in palm lengths, wrist at the origin."""
     thumb, up = POSES[pose]
@@ -148,10 +182,26 @@ def _joints(
     drags = drag if isinstance(drag, tuple) else [drag * share for share in ALONG]
     points = np.zeros((21, 3))
     points[0], points[1] = WRIST, THUMB_ROOT
-    for (first, knuckle, lean, bones), is_up, share in zip(FINGERS, up, (1.0, *drags), strict=True):
-        flex = CURLED + is_up * (STRAIGHT - CURLED) + share * tap * TAPPING
+    strokes, out = strokes or [0.0] * 5, STRAIGHT + bend * (BENT - STRAIGHT)
+    for i, (first, knuckle, lean, bones) in enumerate(FINGERS):
+        share = (1.0, *drags)[i] * tap + strokes[i + 1]
+        flex = CURLED + up[i] * (out - CURLED)
         if first in JOINING.get(pose, ()):
             lean = APART[first] + join * (JOINED[first] - APART[first])
-        points[first : first + 4] = _finger(knuckle, lean, bones, flex)
-    points[2:5] = thumb
+        if aim is not None:
+            lean, flex = _reaching(lean, bones, flex, *aim[i + 1])
+        points[first : first + 4] = _finger(knuckle, lean, bones, flex + share * TAPPING)
+    points[2:5] = thumb + strokes[0] * np.outer((0.2, 0.6, 1.0), THUMB_TAP)
     return points
+
+
+def _reaching(lean, bones, flex, side: float, forward: float):
+    """Lean and stretch a finger until its tip is this many keys from where it was."""
+    long = sum(b * cos(a) for b, a in zip(bones, np.radians(np.cumsum(flex)), strict=True))
+    goal, best = long + forward * KEY, flex
+    for more in np.linspace(-0.8, 1.6, 25):  # of its bend: less stretches it, more draws it in
+        bent = flex * (1 + more)
+        got = sum(b * cos(a) for b, a in zip(bones, np.radians(np.cumsum(bent)), strict=True))
+        if abs(got - goal) < abs(long - goal):
+            long, best = got, bent
+    return lean + np.degrees(np.arctan2(side * KEY, long)), best

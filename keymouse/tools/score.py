@@ -28,6 +28,7 @@ from keymouse.scribe.decoder import Near, Scribe, letters_of
 GATES = {"mouse": 0.90, "air": 0.80}  # share of words in the top three
 TUNE_ON = 150
 TUNED = ("sigma_loc", "sigma_shape", "sigma_ends", "freq_weight")
+RIVALS = 40  # words that matter for tuning: the others are far behind anyway
 PULL = 0.02  # towards the numbers in use: 150 sweeps cannot justify a wild change
 
 
@@ -102,6 +103,7 @@ def tune(scribe: Scribe, sweeps: Sequence[Sweep]) -> ScribeCfg:
     measured = []
     for sweep in sweeps:
         near = scribe.measure(sweep.points)
+        near = near and near.best(RIVALS, scribe.cfg)
         if near is not None and index.get(sweep.word) in near.index:
             measured.append((near, int(np.flatnonzero(near.index == index[sweep.word])[0])))
     if not measured:

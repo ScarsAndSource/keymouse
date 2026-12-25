@@ -203,8 +203,26 @@ def test_a_palm_swipe_up_brings_the_keyboard_and_down_puts_it_away():
     rig.at = (0.5, 0.6)
     assert swipe(rig, -0.35) == [ModeChanged(Mode.POINT, Mode.TYPE, "swipe")]
     assert swipe(rig, -0.1) == []
-    assert swipe(rig, 0.35) == [ModeChanged(Mode.TYPE, Mode.POINT, "swipe")]
-    assert swipe(rig, 0.3) == []
+    down = swipe(rig, 0.35) + rig.show(Pose.PALM, n=4)
+    assert down == [ModeChanged(Mode.TYPE, Mode.POINT, "swipe")]
+    assert swipe(rig, 0.3) + rig.show(Pose.PALM, n=4) == []
+
+
+def test_hands_that_are_taken_away_leave_the_keyboard_there():
+    rig = Rig(Mode.TYPE)
+    rig.at = (0.5, 0.4)
+    assert swipe(rig, 0.35) + rig.lose(20) == []  # no swipe: it went down and out of the picture
+    rig.at = (0.5, 0.4)
+    assert rig.show(Pose.PALM, n=20) == [] and rig.r.mode is Mode.TYPE
+
+
+def test_two_open_hands_may_move_as_they_like_over_the_keys():
+    rig = Rig(Mode.TYPE)
+    for i in range(60):
+        y = 0.35 + 0.35 * min(1.0, max(0.0, (i - 30) / 8))
+        hands = (puppet.hand(Pose.PALM, at=(x, y), left=x < 0.5) for x in (0.7, 0.3))
+        events, _ = rig.r.update(rig.t + FRAME * i, *hands)
+        assert events == [] and rig.r.mode is Mode.TYPE
 
 
 # --------------------------------------------------------------------------------- pointer

@@ -8,6 +8,10 @@ The words form a tree, letter by letter. Reading a tap moves every place in the 
 in the running one letter on; the few hundred best survive. That is a fraction of a millisecond,
 however many words there are.
 
+Open hands type with every finger. Their taps say less: which finger it was, roughly where it went
+sideways, and next to nothing about the row. So nothing is read into a single one of them. The word
+is found from all taps together, by the same walk through the tree.
+
 Scores are natural logarithms: a lead of 1 means e times as likely.
 """
 
@@ -20,11 +24,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
 from keymouse import layout
 from keymouse.config import ScribeCfg
+from keymouse.habits import COLUMNS, HOME_KEYS, THUMBS, Habits
 from keymouse.layout import KEYS
 from keymouse.scribe.decoder import OWN_WORD_ZIPF, RUDE, vocabulary, write_whole
 
@@ -56,6 +62,34 @@ BOUNCE = 0.6  # key widths: nearer than this to the last tap is "right where it 
 
 ANOTHER_WORD = 9 * LN10  # zipf counts in a thousand million words
 ASTRAY = 0.2  # key widths off the centre of its key, towards another row: that one may be meant
+
+# The same for open hands, as shares of all taps. Another finger was seen to tap than the one that
+# did, a tap was missed, one was seen that was none, two came in the wrong order.
+CONFUSED, LOST, STRAY, TRADED, TRADED_ONE_HAND = 0.04, 0.05, 0.05, 0.02, 0.002
+LOST_DOUBLE = 0.12
+LOST_THUMB = 0.04  # a space was missed: two words came as one
+# Who goes along with the finger that taps: this share of the strays is its neighbour.
+ALONG, ALONG_SAME, ALONG_OTHER = 0.35, 0.1, 0.03
+STRAY_AREA = math.log(2 * math.pi)  # they come down anywhere around the finger's home
+WILD = 2e-5  # what any tap may mean at the very least, or one could rule a word out
+FAR, FARTHER = 0.12, 2.0  # this share of the taps scatters so much more than the rest
+STAYED = 0.25  # share of the taps for which the finger did not go to the row of the letter at all
+# Sideways, and up and down: how much of the way from its home to the key a finger seems to go. A
+# camera sees reaches shortened, and hardly any rows of level hands. HandAim finds out how much; to
+# begin with less than all of it was no better in simulation, even where that was the truth.
+REACHED = (1.0, 1.0)
+# Who types a letter: the finger that is taught, one beside it, index or middle finger of the hand,
+# any other one of the hand, the index finger and any other one of the other hand.
+TAUGHT, BESIDE, STRONG, SAME_HAND, OTHER_INDEX, OTHER_HAND = 0.8, 0.05, 0.05, 0.01, 0.03, 0.002
+BELIEVE = 0.85  # how much of that gives way to what practice has shown
+NEW_WORD = math.log(0.01)  # one word in a hundred is on no list
+NAME_LIKELY = 5.0  # letters that spell no word are offered when they are this close to one
+GOING_ON = 4.0  # and a longer word when it is so much likelier than any that ends here
+NEVER = 1000.0  # a key that a pointing finger hit was no other key
+FINGER_PLACES = 250
+HAND_LANGUAGE = 1.0  # as SAME_LANGUAGE, but people switch, so the last word says most
+RECENT = (0.1, 0.15, 0.25, 0.5)
+FOLLOWS = 0.4  # how often the next word is one of the pairs
 
 HOPELESS = 12.0  # so far behind the best place in the tree, nothing can win any more
 PLACES = 150
@@ -119,11 +153,13 @@ _SHORT = """
 """
 SHORT_WORDS = frozenset(_SHORT.split())
 LETTERS = {c: i for i, c in enumerate(KEYS, 1)}  # 0 is past the end of a word
+SPELLED = ["", *KEYS]
 ABOVE_SPACE = "cvbnm"
 SPACE_FROM = layout.KEYS["v"][1] + ASTRAY  # a tap on them below this may have meant the space
 MOST_SPACES = 3
 CONFIDENT = 6.0  # one word that wins by so much is not looked at as several
 CENTRES = np.array(list(KEYS.values()))
+HOMES = np.array([layout.PAD[k] for k in HOME_KEYS])
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +168,14 @@ class Guess:
     best: str | None = None  # the likeliest other word, None when what was typed is a word
     lead: float = -math.inf  # how much likelier `best` is than what was typed
     known: bool = False  # what was typed is a word
+
+
+class Tap(NamedTuple):
+    """One tap of a word that open hands type."""
+
+    at: tuple[float, float]  # key widths, already corrected by what the finger is usually off
+    finger: int | None = None  # see contracts.KeyTap
+    letter: str = ""  # a pointing finger hit it: this letter and no other
 
 
 def bare(word: str) -> str:
@@ -164,12 +208,25 @@ class Speller:
         self.before: tuple[str, ...] = ()
         self._next = _pairs()
         self._scene: tuple = ((), (0.0, set()))
+        self.habits = Habits()  # of the hands that type, for whoever knows them to set
+        self.reached = REACHED  # and this as well
         self._plant()
 
     def _plant(self):
         self._tree = Tree(self._keys, self._logf)
         self._letters = _letter_model(self._keys)
         self._readers: dict[tuple, Reader] = {}  # by the tap that they begin with
+        self._place = {w: i for i, w in enumerate(self._words)}
+        self._tongue = np.full(len(self._words), -1, np.float32)  # see _language
+        for w in self._listed.keys() | self._own:
+            if (i := self._place.get(w)) is not None:
+                self._tongue[i] = self._language(w)
+        self._tongues = [
+            (t, *self._tree.weigh(np.where(self._tongue == t, self._logf, -np.inf)))
+            for t in (-1, 0, 1)
+        ]
+        self._open: tuple | None = None  # what the reader below was made for
+        self._hands: HandReader | None = None
 
     def learn(self, *words: str):
         """From now on these are words like any other. Lower case."""
@@ -242,6 +299,105 @@ class Speller:
         """What often comes after the last word, up to three."""
         after = [self._next.get(" ".join(self.before[-n:]), ()) for n in (2, 1)]
         return tuple(_i(w) for w in dict.fromkeys(after[0][:3] + after[1]))[:3]
+
+    # -- open hands ----------------------------------------------------------
+
+    def compose(self, taps: Sequence[Tap]) -> Guess:
+        """The word that all these taps make, and what else it could be. best is options[0]."""
+        reader = self._reader()
+        if not taps:
+            return Guess()
+        places, cost, _ = reader.read(taps)
+        nodes = places % reader.size
+        found: dict[str, float] = {}
+        likely, scores = reader.ends[nodes] - cost, reader.scores
+        for i in _top(likely, 12):
+            if likely[i] > -math.inf and cost[i] < NEVER:
+                head = self._heads(reader, int(places[i]))
+                for j in self._tree.finished(int(nodes[i])):
+                    self._add(found, head, self._words[j], float(scores[j] - cost[i]))
+        whole = max(found.values(), default=-math.inf)
+        listed = set(found)
+        score, name = reader.name()
+        if name and (_polite(name) or not found):
+            self._add(found, "", name, score)
+        ranked = sorted(found, key=found.get, reverse=True)[:3]
+        if not ranked:
+            return Guess()
+        if len(ranked) > 2:  # the third best word is hardly ever the right one
+            going = reader.best[nodes] - cost
+            i = int(going.argmax())
+            if going[i] - max(whole, score) > GOING_ON:
+                head = self._heads(reader, int(places[i]))
+                ranked[2] = head + self._as_written(
+                    self._words[self._tree.beyond(int(nodes[i]))[0]]
+                )
+            elif name in found and name not in ranked and whole - score < NAME_LIKELY:
+                ranked[2] = name
+        lead = found[ranked[0]] - found[ranked[1]] if len(ranked) > 1 else math.inf
+        return Guess(tuple(dict.fromkeys(ranked)), ranked[0], lead, ranked[0] in listed)
+
+    def prior(self, words: Sequence[str]) -> np.ndarray:
+        """What the words before this one say about each of these, natural logarithms."""
+        swing, after = self._swing(), self._after()
+        return np.array(
+            [swing * self._language(w) + after.get(w.lower(), 0.0) for w in words], np.float32
+        )
+
+    def _reader(self) -> "HandReader":
+        """The one for these hands and the words before this one."""
+        now = self.before, self.habits, self.reached
+        if self._open != now:
+            swing = np.float32(self._swing())
+            scores = self._logf + swing * self._tongue
+            best, ends = (
+                np.max([part[i] + swing * part[0] for part in self._tongues], axis=0)
+                for i in (1, 2)
+            )
+            after = {self._place[w]: x for w, x in self._after().items() if w in self._place}
+            for i, extra in after.items():
+                scores[i] += extra
+            self._tree.lift(list(after), scores, best, ends)
+            hands = Hands(self.habits, self.reached)
+            self._hands = HandReader(self._tree, scores, best, ends, hands, self._letters)
+            self._open = now
+        return self._hands
+
+    def _swing(self) -> float:
+        """What it is worth to be Hindi, going by the last words. Negative: to be English."""
+        last = self.before
+        return HAND_LANGUAGE * sum(
+            weight * self._language(w)
+            for weight, w in zip(reversed(RECENT), reversed(last), strict=False)
+        )
+
+    def _after(self) -> dict[str, float]:
+        """How much likelier the words before make the ones that often follow them."""
+        extra: dict[str, float] = {}
+        for n in (1, 2):
+            after = self._next.get(" ".join(self.before[-n:]), ())
+            weights = [1 / (i + 2) for i in range(len(after))]
+            for w, weight in zip(after, weights, strict=True):
+                usual = 10 ** (self._zipf.get(w, 1.0) - 9)
+                share = FOLLOWS * weight / sum(weights)
+                extra[w] = max(extra.get(w, 0.0), math.log1p(share / usual))
+        return extra
+
+    def _heads(self, reader: "HandReader", place: int) -> str:
+        """The words before the one that led to this place, when no space was seen between them."""
+        words = []
+        while start := place // reader.size:
+            place = reader.parted[start - 1]
+            ends = self._tree.finished(place % reader.size)
+            words.append(self._words[max(ends, key=lambda j: reader.scores[j])])
+        return "".join(self._as_written(w) + " " for w in reversed(words))
+
+    def _as_written(self, word: str) -> str:
+        return _i(word if word in self._own else self._spelled.get(word, word))
+
+    def _add(self, found: dict[str, float], head: str, word: str, score: float) -> None:
+        word = head + self._as_written(word)
+        found[word] = max(score, found.get(word, -math.inf))
 
     # -- how likely ----------------------------------------------------------
 
@@ -367,27 +523,47 @@ class Tree:
         # The first letter in which a word differs from the one before it.
         fork = np.where(differs.any(axis=1), differs.argmax(axis=1), LONGEST)
         fork = np.concatenate([[-1], fork])
-        levels, before = [], None
+        levels, before, done = [], None, []
         for depth in range(int(size.max()) + 1):
             alive = size >= depth
             lo = np.flatnonzero((fork < depth) & alive)
             hi = np.maximum.reduceat(np.where(alive, n, -1), lo) + 1
-            best = np.maximum.reduceat(np.where(alive, logf, -np.inf), lo)
-            ends = np.maximum.reduceat(np.where(size == depth, logf, -np.inf), lo)
+            done.append(np.add.reduceat(size == depth, lo, dtype=np.intp))
             letter = keys[lo, depth - 1] if depth else np.zeros(1, np.uint8)
             if before is not None:
                 parent = np.searchsorted(before, lo, side="right") - 1
                 levels[-1].append(np.bincount(parent, minlength=len(before)))
-            levels.append([lo, hi, best, ends, letter])
+            levels.append([lo, hi, letter])
             before = lo
         levels[-1].append(np.zeros(len(before), int))
         parts = [np.concatenate(part) for part in zip(*levels, strict=True)]
-        self.lo, self.hi, best, ends, letter, self.count = parts
-        self.best, self.ends = best.astype(np.float32), ends.astype(np.float32)
+        self.lo, self.hi, letter, self.count = parts
+        self._levels = np.cumsum([0, *(len(level[0]) for level in levels)])
+        self._done, self._size = np.concatenate(done), size
+        self.best, self.ends = self.weigh(logf)
         self.letter = letter.astype(np.intp)
         self.first = 1 + np.cumsum(self.count) - self.count
-        self._size, self._logf = size, logf
+        self._logf = logf
         self._beyond: dict[int, list[int]] = {}
+
+    def weigh(self, scores: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """For every node the best word that goes through it, and the best that ends there."""
+        padded = np.append(scores, -np.inf).astype(np.float32)
+        ranges = np.stack([self.lo, self.hi], axis=1)
+        best = np.maximum.reduceat(padded, ranges.ravel())[::2]
+        ranges[:, 1] = self.lo + self._done
+        ends = np.maximum.reduceat(padded, ranges.ravel())[::2]
+        return best, np.where(self._done > 0, ends, -np.inf).astype(np.float32)
+
+    def lift(self, words: list[int], scores, best, ends) -> None:
+        """These words have become likelier: bring what weigh() found up to date."""
+        words = np.array(words, np.intp)
+        for depth, (start, stop) in enumerate(zip(self._levels, self._levels[1:], strict=False)):
+            words = words[self._size[words] >= depth]
+            nodes = start + np.searchsorted(self.lo[start:stop], words, side="right") - 1
+            np.maximum.at(best, nodes, scores[words])
+            here = self._size[words] == depth
+            np.maximum.at(ends, nodes[here], scores[words[here]])
 
     def children(self, nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Every child, and which of `nodes` it belongs to."""
@@ -417,8 +593,12 @@ class Tree:
 class Reader:
     """Where in the tree the taps so far may have led, and what each place costs."""
 
-    def __init__(self, tree: Tree):
+    places, missed, missed_double = PLACES, np.float32(MISSED), np.float32(MISSED_DOUBLE)
+
+    def __init__(self, tree: Tree, best: np.ndarray | None = None):
+        """best: of every node, when the words before this one have changed it."""
         self._tree = tree
+        self.best = tree.best if best is None else best
         self._taps: list[tuple[float, float]] = []
         self._rows: list[np.ndarray] = []
         self._states = [self._skip(np.zeros(1, np.intp), np.zeros(1, np.float32))]
@@ -437,21 +617,20 @@ class Reader:
         return *self._states[len(at)], len(at) + 10.0  # a good tap costs 1 on average
 
     def _step(self, tap) -> None:
-        tree, row = self._tree, _row(tap)
+        row = self._row(tap)
         nodes, cost = self._states[-1]
-        kids, parent = tree.children(nodes)
-        bounced = self._taps and math.dist(tap, self._taps[-1]) < BOUNCE
+        kids, parent, letters = self._children(nodes)
         found = [
-            (kids, cost[parent] + row[tree.letter[kids]]),
-            (nodes, cost + np.float32(DOUBLED if bounced else EXTRA)),
+            (kids, cost[parent] + row[letters]),
+            (nodes, cost + np.float32(self._extra(tap))),
         ]
         if self._taps:  # this tap and the one before have traded places
             nodes, cost = self._states[-2]
-            kids, parent = tree.children(nodes)
-            cost = cost[parent] + row[tree.letter[kids]] + np.float32(SWAPPED)
+            kids, parent, letters = self._children(nodes)
+            cost = cost[parent] + row[letters] + np.float32(self._swapped(tap))
             kids, cost = self._best(kids, cost)
-            then, parent = tree.children(kids)
-            found.append((then, cost[parent] + self._rows[-1][tree.letter[then]]))
+            then, parent, letters = self._children(kids)
+            found.append((then, cost[parent] + self._rows[-1][letters]))
         self._taps.append(tap)
         self._rows.append(row)
         nodes, cost = (np.concatenate(part) for part in zip(*found, strict=True))
@@ -459,10 +638,9 @@ class Reader:
 
     def _skip(self, nodes: np.ndarray, cost: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The next letter may have been missed. Then every place once, at its cheapest."""
-        tree = self._tree
-        kids, parent = tree.children(nodes)
-        double = tree.letter[kids] == tree.letter[nodes][parent]
-        skipped = cost[parent] + np.where(double, np.float32(MISSED_DOUBLE), np.float32(MISSED))
+        kids, parent, letters = self._children(nodes)
+        double = letters == self._tree.letter[self._node(nodes)][parent]
+        skipped = cost[parent] + np.where(double, self.missed_double, self.missed)
         nodes, cost = np.concatenate([nodes, kids]), np.concatenate([cost, skipped])
         order = np.lexsort((cost, nodes))
         nodes, cost = nodes[order], cost[order]
@@ -472,11 +650,181 @@ class Reader:
 
     def _best(self, nodes: np.ndarray, cost: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Those that can still win."""
-        score = self._tree.best[nodes] - cost
+        score = self.best[self._node(nodes)] - cost
         keep = np.flatnonzero(score > score.max() - HOPELESS)
-        if len(keep) > PLACES:
-            keep = keep[np.argpartition(-score[keep], PLACES)[:PLACES]]
+        if len(keep) > self.places:
+            keep = keep[np.argpartition(-score[keep], self.places)[: self.places]]
         return nodes[keep], cost[keep]
+
+    def _node(self, places: np.ndarray) -> np.ndarray:
+        return places
+
+    def _children(self, places: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Every child, which of the places it belongs to, and its letter."""
+        kids, parent = self._tree.children(places)
+        return kids, parent, self._tree.letter[kids]
+
+    def _row(self, tap) -> np.ndarray:
+        return _row(tap)
+
+    def _extra(self, tap) -> float:
+        """What it costs that this tap belongs to no letter."""
+        bounced = self._taps and math.dist(tap, self._taps[-1]) < BOUNCE
+        return DOUBLED if bounced else EXTRA
+
+    def _swapped(self, tap) -> float:
+        return SWAPPED
+
+
+class Hands:
+    """What a tap of each finger says about the letters."""
+
+    def __init__(self, habits: Habits, reached: tuple[float, float]):
+        shares = np.array([who_types(char, habits) for char in KEYS])  # (letters, fingers)
+        self._fingers = {}
+        for finger in (f for f in range(10) if f not in THUMBS):
+            near = [g for g in (finger - 1, finger, finger + 1) if 0 <= g < 10 and g not in THUMBS]
+            seen = [1 - CONFUSED if g == finger else CONFUSED / 2 for g in near]
+            # Taken for its neighbour, a finger seems to be where the neighbour is.
+            middles = HOMES[finger] + np.array(reached) * (CENTRES - HOMES[near][:, None])
+            self._fingers[finger] = (
+                shares[:, near].T * np.array(seen)[:, None],
+                middles,
+                HOMES[finger][1],
+                habits.fingers[finger].spread,
+            )
+
+    def row(self, tap: Tap) -> np.ndarray:
+        """(1 + letters): what it costs to have meant that letter with this tap."""
+        row = np.full(len(KEYS) + 1, np.float32(NEVER))
+        row[0] = np.inf
+        if tap.letter:
+            row[LETTERS[tap.letter]] = 0.0
+            return row
+        share, middles, home, (sx, sy) = self._fingers[tap.finger]
+        x2 = ((middles[..., 0] - tap.at[0]) / sx) ** 2 / 2
+        y2 = ((middles[..., 1] - tap.at[1]) / sy) ** 2 / 2
+        stayed = ((home - tap.at[1]) / sy) ** 2 / 2
+        fits = 0.0
+        for part, wide in ((1 - FAR, 1.0), (FAR, FARTHER**2)):
+            rows = (1 - STAYED) * np.exp(-y2 / wide) + STAYED * math.exp(-stayed / wide)
+            fits = fits + part / wide * np.exp(-x2 / wide) * rows
+        likely = (share * fits).sum(axis=0) / (2 * math.pi * sx * sy)
+        row[1:] = -np.log(likely + WILD)
+        return row
+
+
+class HandReader(Reader):
+    """The same walk for the taps of open hands, and beside it one that knows no words.
+
+    A thumb may have been missed, so wherever a word can end the next one may begin. A place is a
+    node of the tree plus `size` times the number of the tap after which that word began.
+    """
+
+    places = FINGER_PLACES
+    missed, missed_double = np.float32(-math.log(LOST)), np.float32(-math.log(LOST_DOUBLE))
+
+    def __init__(self, tree: Tree, scores, best, ends, hands: Hands, letters: np.ndarray):
+        """scores: of every word here and now, best, ends: see Tree. letters: see _letter_model."""
+        self.scores, self.ends = scores, ends
+        self._channel = hands
+        self._follow = (-LN10 * letters).reshape(27, 27, 27).astype(np.float32)
+        start = np.full((27, 27), np.inf, np.float32)  # by the last two letters
+        start[0, 0] = 0.0
+        self._names, self._back = [start], []
+        self.size = len(tree.lo)
+        self.parted: list[int] = []  # after each tap, the best place where a word ends
+        super().__init__(tree, best)
+
+    def name(self) -> tuple[float, str]:
+        """The likeliest letters if it is a word on no list."""
+        ends = self._names[len(self._taps)] + self._follow[:, :, 0]
+        a, b = np.unravel_index(int(ends.argmin()), ends.shape)
+        score = ANOTHER_WORD + NEW_WORD - float(ends[a, b])
+        out = []
+        for before, kept in reversed(self._back[: len(self._taps)]):
+            if not kept[a, b]:
+                out.append(int(b))
+                a, b = before[a, b], a
+        return score, "".join(SPELLED[i] for i in reversed(out))
+
+    def read(self, at):
+        out = super().read(at)
+        if len(at) < len(self._taps):  # the last taps were taken back
+            del self._taps[len(at) :], self._rows[len(at) :], self._states[len(at) + 1 :]
+        return out
+
+    def _step(self, tap) -> None:
+        tap = Tap(*tap)
+        extra = np.float32(self._extra(tap))
+        super()._step(tap)
+        n = len(self._taps)
+        del self._names[n:], self._back[n - 1 :], self.parted[n - 1 :]
+        self._part(n)
+        old = self._names[-1]
+        ways = old[:, :, None] + self._follow
+        before = ways.argmin(axis=0)
+        new = np.take_along_axis(ways, before[None], axis=0)[0] + self._rows[-1]
+        stay = old + extra
+        kept = stay < new
+        self._names.append(np.where(kept, stay, new))
+        self._back.append((before, kept))
+
+    def _part(self, n: int) -> None:
+        """The next word may begin after these n taps."""
+        places, cost = self._states[-1]
+        scores = self.ends[places % self.size] - cost
+        i = int(scores.argmax())
+        self.parted.append(int(places[i]))
+        if scores[i] > -math.inf:
+            begin = ANOTHER_WORD - math.log(LOST_THUMB) - float(scores[i])
+            places = np.append(places, n * self.size)
+            self._states[-1] = places, np.append(cost, np.float32(begin))
+
+    def _node(self, places: np.ndarray) -> np.ndarray:
+        return places % self.size
+
+    def _children(self, places: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        nodes = places % self.size
+        kids, parent = self._tree.children(nodes)
+        return kids + (places - nodes)[parent], parent, self._tree.letter[kids]
+
+    def _row(self, tap) -> np.ndarray:
+        return self._channel.row(tap)
+
+    def _extra(self, tap) -> float:
+        if tap.letter:
+            return NEVER
+        along = ALONG_OTHER
+        last = self._taps[-1].finger if self._taps else None
+        if last is not None and (last < 5) == (tap.finger < 5):
+            along = {0: ALONG_SAME, 1: ALONG}.get(abs(last - tap.finger), ALONG_OTHER)
+        return STRAY_AREA - math.log(STRAY * along)
+
+    def _swapped(self, tap) -> float:
+        last = self._taps[-1]
+        if tap.letter or last.letter:
+            return NEVER
+        return -math.log(TRADED if (last.finger < 5) != (tap.finger < 5) else TRADED_ONE_HAND)
+
+
+def who_types(char: str, habits: Habits) -> np.ndarray:
+    """The share of the taps of this letter that each finger makes."""
+    taught = next(f for f, column in enumerate(COLUMNS) if char in column)
+    share = np.zeros(10)
+    for f in range(10):
+        if f in THUMBS:
+            continue
+        if (f < 5) != (taught < 5):
+            share[f] = OTHER_INDEX if f in (3, 6) else OTHER_HAND
+        elif f == taught:
+            share[f] = TAUGHT
+        else:
+            share[f] = SAME_HAND + BESIDE * (abs(f - taught) == 1) + STRONG * (f in (2, 3, 6, 7))
+    share /= share.sum()
+    if (seen := habits.who.get(char)) and sum(seen) > 0:
+        share = BELIEVE * np.array(seen) / sum(seen) + (1 - BELIEVE) * share
+    return share
 
 
 def _row(tap) -> np.ndarray:

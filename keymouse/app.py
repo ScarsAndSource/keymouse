@@ -24,7 +24,7 @@ from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from keymouse import __version__, config, remote
+from keymouse import __version__, config, habits, remote
 from keymouse import contracts as c
 from keymouse.ears import Ears
 from keymouse.eyes.camera import Camera
@@ -32,6 +32,7 @@ from keymouse.eyes.landmarker import watch
 from keymouse.halo.overlay import Halo
 from keymouse.halo.theme import AURUM, FROST
 from keymouse.reflex.machine import Reflex
+from keymouse.scribe.decoder import Scribe
 from keymouse.scribe.speller import Speller
 from keymouse.timing import Timings
 from keymouse.touch.finder import Finder
@@ -66,6 +67,7 @@ class Pilot:
         looks,
         writer,
         glide=None,
+        habits=None,
         on_crash=lambda: None,
         step=ALL_STEPS,
         trace=None,
@@ -83,7 +85,8 @@ class Pilot:
         self._commands: queue.SimpleQueue = queue.SimpleQueue()
         self._screen = halo.screen_px
         self._dark_since: int | None = None
-        self.reflex = Reflex(cfg, self._screen)
+        self._habits = habits
+        self.reflex = Reflex(cfg, self._screen, habits)
         self._thread = threading.Thread(target=self._run, name="vision", daemon=True)
 
     def start(self):
@@ -173,7 +176,7 @@ class Pilot:
         if self.halo.screen_px != self._screen:  # resolution or scaling changed
             self._dispatch(self.reflex.sleep("kill"))
             self._screen = self.halo.screen_px
-            self.reflex = Reflex(self.cfg, self._screen)
+            self.reflex = Reflex(self.cfg, self._screen, self._habits)
 
     def _dispatch(self, events):
         touch = self.touch
@@ -183,6 +186,8 @@ class Pilot:
                     self._move_to(x, y)
                 case c.KeyTap() if self._step >= 2:
                     self.writer.tap(event)
+                case c.StrokeDone() if self._step >= 2:
+                    self.writer.stroke(event)
                 case c.Click(x, y, button) if self._step >= 3:
                     self._hold_still()  # or a late move would drag the cursor off the target
                     self.writer.reset()  # the caret may be anywhere now
@@ -310,11 +315,14 @@ def run(cfg: config.Config, step: int = ALL_STEPS, trace: Trace | None = None) -
             closing.append(glide.close)
         guard = Guard(cfg.safety.password_poll_ms)
         closing.append(guard.close)
+        hands = habits.load()
         writer = Writer(
             cfg,
             touch=touch,
             guard=guard,
             make_speller=lambda: Speller(cfg.scribe, config.HOME / "cache"),
+            make_scribe=lambda: Scribe(cfg.scribe, config.HOME / "cache"),
+            habits=hands,
             cue=halo.cue,
             timed=timings.add,
         )
@@ -328,6 +336,7 @@ def run(cfg: config.Config, step: int = ALL_STEPS, trace: Trace | None = None) -
             looks=lambda *args: watch(camera, *args),
             writer=writer,
             glide=glide,
+            habits=hands,
             on_crash=lambda: bridge.quit.emit(1),
             step=step,
             trace=trace,
@@ -350,6 +359,8 @@ def run(cfg: config.Config, step: int = ALL_STEPS, trace: Trace | None = None) -
 
         kill_switch = cfg.safety.kill_switch.replace("+", " + ")
         log.info("ready, asleep. Hold up an open palm to wake. %s stops everything.", kill_switch)
+        if not hands.practised:
+            log.info("two minutes teach it your fingers: python -m keymouse.tools.practice")
         halo.cue(c.Notice(STEPS.get(step, "hold up an open palm")))
         if step not in STEPS and not (config.HOME / "config.toml").exists():  # new here
             halo.help(True)

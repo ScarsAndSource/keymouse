@@ -65,3 +65,13 @@ def test_it_says_which_hand_tapped(tmp_path, tap, want):
 
 def test_nothing_seen_nothing_saved(tmp_path):
     assert Trace().save(tmp_path) is None and not list(tmp_path.iterdir())
+
+
+def test_a_pointing_hand_beside_an_open_one(tmp_path):
+    trace = Trace()
+    other = c.Finger(puppet.hand().image, pen=None, tips=(c.Tip((3, 1), "f", 3),))
+    hud = c.HudFrame(0, mode=c.Mode.TYPE, pen=(7, 1), key="j", other=other)
+    taps = [c.KeyTap("j", (7, 1)), c.KeyTap("f", (3, 1), 3)]
+    trace.add(Look(0, puppet.hand(), 9.0), hud, taps)
+    with np.load(trace.save(tmp_path)) as f:
+        assert f["events"].tolist() == ["KeyTap; KeyTap finger 3"]

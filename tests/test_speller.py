@@ -8,9 +8,10 @@ import numpy as np
 import pytest
 
 from keymouse import config, layout
+from keymouse.habits import COLUMNS, Habit, Habits
 from keymouse.scribe import speller as sp
-from keymouse.scribe.aim import Aim
-from keymouse.scribe.speller import Speller
+from keymouse.scribe.aim import Aim, HandAim
+from keymouse.scribe.speller import Speller, Tap
 
 
 @pytest.fixture(scope="module")
@@ -267,3 +268,156 @@ def test_a_changed_list_is_a_new_cache(cfg, tmp_path, monkeypatch):
     Speller(cfg.scribe, tmp_path)
     (new,) = tmp_path.glob("speller-*.npz")
     assert new != old
+
+
+# -- open hands ---------------------------------------------------------------
+
+TAUGHT = {char: f for f, column in enumerate(COLUMNS) for char in column}
+
+
+def played(word, sigma=(0.0, 0.0), seed=0):
+    """The taps of open hands, every letter by the finger that is taught."""
+    rng = np.random.default_rng(seed)
+    return [
+        Tap(tuple((np.array(layout.KEYS[k]) + rng.normal(0, 1, 2) * sigma).tolist()), TAUGHT[k])
+        for k in sp.bare(word)
+    ]
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["hello", "the", "keyboard", "I", "don't", "nahi", "matlab", "karna", "tomorrow"],
+)
+def test_words_of_open_hands(speller, word):
+    g = speller.compose(played(word))
+    assert g.options[0] == g.best == word and g.known and len(g.options) <= 3
+
+
+def test_open_hands_need_no_rows(speller):
+    """Level hands: the fingertips hardly move up and down."""
+    level = [tap._replace(at=(tap.at[0], 1.0)) for tap in played("because")]
+    assert speller.compose(level).best == "because"
+
+
+def test_accidents_of_open_hands(speller):
+    taps = played("something")
+    assert speller.compose(taps[:3] + taps[4:]).best == "something"
+    along = Tap((8.5, 1.2), 8)  # the ring finger goes along with the middle finger on i
+    assert speller.compose([*taps[:7], along, *taps[7:]]).best == "something"
+    assert speller.compose([taps[1], taps[0], *taps[2:]]).best == "something"
+    wild = taps[4]._replace(at=(taps[4].at[0] + 4, 3.5))
+    assert speller.compose([*taps[:4], wild, *taps[5:]]).best == "something"
+
+
+def test_a_thumb_that_was_missed(speller):
+    assert speller.compose(played("thisproblem")).best == "this problem"
+    assert speller.compose(played("goodmorning")).best == "good morning"
+
+
+def test_the_words_before_help_open_hands(speller):
+    taps = [tap._replace(at=(tap.at[0], 1.0)) for tap in played("hai")]
+    speller.before = ("mujhe", "nahi", "pata")
+    hindi = speller.compose(taps)
+    speller.before = ("i", "will", "see")
+    assert hindi.best == "hai" and hindi.lead > speller.compose(taps).lead + 1
+    his, hai = speller.prior(["his", "hai"])
+    assert his > hai
+
+
+def test_a_pointing_finger_is_certain(speller):
+    taps = played("cat")
+    assert speller.compose(taps).best == "cat"
+    pointed = Tap((3.5, 2.0), None, "v")
+    options = speller.compose([pointed, *taps[1:]]).options
+    assert options and all(word[0] == "v" for word in options)
+
+
+def test_letters_that_make_no_word(speller):
+    """Every letter pointed at: whatever it is, it comes out as it is."""
+    taps = [Tap(layout.KEYS[k], None, k) for k in "xqzjvkw"]
+    g = speller.compose(taps)
+    assert g.best == "xqzjvkw" and not g.known
+    speller.learn("xqzjvkw")
+    assert speller.compose(played("xqzjvkw")).best == "xqzjvkw"
+
+
+def test_open_hands_never_make_rude_words(speller):
+    for word in ("fuck", "shit", "bitch"):
+        for option in speller.compose(played(word)).options:
+            assert not option.lower().startswith(sp.RUDE_ROOTS)
+
+
+def test_practice_tells_who_types_what(speller):
+    """Somebody who types everything with the index fingers."""
+    word = "was"
+    taps = [Tap(layout.KEYS[k], 3 if layout.KEYS[k][0] < 4.6 else 6) for k in word]
+    unsure = speller.compose(taps)
+    left = (0.0, 0.0, 0.0, 1.0) + (0.0,) * 6
+    right = (0.0,) * 6 + (1.0,) + (0.0,) * 3
+    who = {k: left if x < 4.6 else right for k, (x, _) in layout.KEYS.items()}
+    speller.habits = Habits(who=who, practised=True)
+    sure = speller.compose(taps)
+    assert sure.best == word and (unsure.best != word or sure.lead > unsure.lead)
+
+
+def test_open_hands_read_on_and_back(speller, cfg, cache):
+    taps = played("definitely", (0.5, 0.8), 3)
+    for n in range(1, len(taps) + 1):
+        speller.compose(taps[:n])
+    speller.compose(taps[:4])
+    speller.compose(played("other"))
+    fresh = Speller(cfg.scribe, cache)
+    assert speller.compose(taps) == fresh.compose(taps)
+    assert speller.compose(taps[:6]) == Speller(cfg.scribe, cache).compose(taps[:6])
+    assert speller.compose([]) == sp.Guess()
+
+
+def test_context_weighs_every_word_alike(speller):
+    """Finding the best words anew for a context must not depend on the short cut taken."""
+    for before in [(), ("i", "am"), ("kya", "kar", "raha")]:
+        speller.before = before
+        reader = speller._reader()
+        best, ends = speller._tree.weigh(reader.scores)
+        assert np.array_equal(best, reader.best) and np.array_equal(ends, reader.ends)
+
+
+def test_mashing_does_no_harm(speller):
+    rng = np.random.default_rng(1)
+    fingers = [f for f in range(10) if f not in (4, 5)]
+    taps = [
+        Tap((float(x), float(y)), int(f))
+        for x, y, f in zip(
+            rng.uniform(-0.9, 9.9, 60), rng.uniform(-2.5, 3.6, 60), rng.choice(fingers, 60),
+            strict=True,
+        )
+    ]  # fmt: skip
+    for n in range(1, 61):
+        g = speller.compose(taps[:n])
+        assert g.options and all(g.options) and len(set(g.options)) == len(g.options)
+
+
+def test_most_words_of_open_hands_come_out_right(speller):
+    """Taps as loose as they are in the air, no other accidents, no context."""
+    ranked = sorted(speller._zipf, key=speller._zipf.get, reverse=True)
+    words = [w for w in ranked[:2000:16] if w.isalpha() and len(w) > 2]
+    got = [speller.compose(played(w, (0.55, 0.9), i)).options for i, w in enumerate(words)]
+    first = sum(sp.bare(o[0]) == w for o, w in zip(got, words, strict=True))
+    offered = sum(w in map(sp.bare, o) for o, w in zip(got, words, strict=True))
+    assert first / len(words) > 0.7 and offered / len(words) > 0.82
+
+
+def test_hands_learn_who_types_what():
+    aim = HandAim(Habits(tuple(Habit((0.1, 0.0)) for _ in range(10))))
+    assert aim.correct(7, (1.0, 1.0)) == (0.9, 1.0)
+    taps = [Tap(layout.KEYS["w"], 3), Tap(layout.KEYS["e"], 3)]
+    before = aim.habits.who["w"][3]
+    for _ in range(20):
+        aim.learn("we", taps)
+        aim.learn("wet", taps)  # one too few: says nothing
+    after = aim.habits
+    assert before < 0.2 and after.who["w"][3] > 0.8 and after.who["s"][3] > 0.4
+    assert (
+        sum(after.who["w"]) == pytest.approx(1)
+        and after.who["o"] == HandAim(Habits()).habits.who["o"]
+    )
+    assert after.fingers[0].off == (0.1, 0.0), "what was learned about the aim stays here"

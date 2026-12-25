@@ -4,7 +4,8 @@ ASLEEP emits nothing until an open palm is held.
 POINT: the index fingertip drives the cursor, and a short dip of it clicks. So does joining index
 and middle finger and letting go; with the ring finger beside them it is a right click.
 Two fingers held together scroll once they leave the place where they met, and then never click.
-TYPE: the index fingertip hangs over the keyboard, and a short dip of it types one key.
+TYPE: an open hand types with all its fingers. One that points types one key with a short dip of its
+index finger, and draws words with index and middle finger held together.
 
 One hand is in charge. A second one types and does nothing else: no cursor, no clicks, no poses.
 
@@ -29,6 +30,7 @@ from keymouse.contracts import (
     Pose,
     Scroll,
 )
+from keymouse.habits import Habits
 from keymouse.reflex import poses
 from keymouse.reflex.filters import Hold, Swipe
 from keymouse.reflex.keyboard import GAP_MS, JUMP, Keyboard
@@ -54,17 +56,19 @@ RAISED_MS = 400  # a finger that comes up beside the other for longer than this 
 EDGES = 0.03, 0.05  # of the picture: nearer to its edge the hand is about to be lost; well again
 LOW = 1.04, 1.01  # the same for the wrist, which may hang a little below the picture
 TYPED_MS = 800  # so soon after a key no swipe is meant
+STAYS_MS = 100  # a hand that swipes the keyboard away is still there after this: others just leave
 TYPE_TRAVEL = 1.15  # times [swipe] travel: over the keyboard a swipe must be clearer
 
 
 class Reflex:
-    def __init__(self, cfg: Config, screen: tuple[int, int]):
+    def __init__(self, cfg: Config, screen: tuple[int, int], habits: Habits | None = None):
+        """habits: how the user's ten fingers type, see habits.py. None: like anybody's."""
         self._cfg = cfg
         self._screen = screen
         self._aspect = cfg.camera.width / cfg.camera.height
         self._box = pointing_box(cfg)
         pitch = layout.Board.for_screen(*screen, cfg.halo.keyboard_scale).pitch
-        self._keyboard = Keyboard(cfg, pitch)
+        self._keyboard = Keyboard(cfg, pitch, habits)
         hold = cfg.hold_ms
         awake = {Pose.FIST: hold.sleep, Pose.SHAKA: hold.keyboard, Pose.THUMB_UP: hold.find}
         self._holds = {
@@ -129,6 +133,7 @@ class Reflex:
             self._last_scroll = self._t_ms or 0, self._scroll, self._tips
         self._palm: tuple[float, float] | None = None
         self._jumps = 0
+        self._swiped_ms: int | None = None  # the keyboard was swiped down, if the hand stays
         self._leaving: str | None = None
         self._gaps: deque[tuple[int, float]] = deque()  # between the two fingertips
         self._lifts: deque[tuple[int, float]] = deque()  # height of the index fingertip
@@ -185,6 +190,8 @@ class Reflex:
             hold=self._hold.progress(self._holds[self.mode]),
             parked=pointing and not following and not self._pair.down and not dipping,
             other=helper.finger() if helper else None,
+            stroke=writer.stroke if writer else None,
+            tips=writer.tips if writer else (),
         )
 
     def _with_hand(self, t_ms: int, dt_ms: int, hand: Hand) -> tuple[list[Event], bool]:
@@ -257,8 +264,13 @@ class Reflex:
         shown = hand.pose is Pose.PALM
         if self.mode is Mode.TYPE:  # relaxed hands type like that, and travel fast between keys
             busy = self._typed_ms is not None and t_ms - self._typed_ms < TYPED_MS
-            shown = shown and not busy and poses.wide_open(hand.w)
+            both = self._keyboard.both_open  # they lie on the keys, and move all over them
+            shown = shown and not busy and not both and poses.wide_open(hand.w)
         way = self._swipes[self.mode].update(t_ms, (x / size, y / size) if shown else None)
+        if way == "down" and self.mode is Mode.TYPE:
+            self._swiped_ms, way = t_ms, None
+        elif self._swiped_ms is not None and t_ms - self._swiped_ms >= STAYS_MS:
+            way = "down"
         return self.keyboard(way == "up", "swipe") if way else []
 
     def _edge(self, hand: Hand) -> str | None:

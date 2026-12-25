@@ -1,9 +1,11 @@
-"""A sweep across the keys becomes a ranked list of words (SHARK2 style).
+"""A line drawn through the keys becomes a ranked list of words.
 
-Every word is a path through its key centres. A sweep is compared with all of them three times:
-where it is on the keyboard, what shape it has whatever its place and size, and where it starts and
-ends. The ends count again because people settle there, while filters and haste cut the corners in
-between: they are what tells "hello" from "help". How common the word is decides the rest.
+Every word is a way from key to key. A rough look compares the line, point by point, with all of
+them (as SHARK2 does), each moved and stretched a little towards it: a hand in the air is off by
+much the same all along a word. The best then get a careful look, which finds where on the line each
+letter was passed, whatever the speed, the corners cut or a pause on the way. How far the keys were
+missed, how straight the line went between them and how common the word is decide. The first and
+the last letter count less: that is where the fingers join and part.
 
 Scores are log-likelihoods up to a constant: a lead of 1 means about e times as likely.
 """
@@ -29,15 +31,35 @@ from keymouse.layout import KEYS
 
 log = logging.getLogger(__name__)
 
-CODE_VERSION = 2  # bump when the templates below would come out differently: it voids the cache
+CODE_VERSION = 6  # bump when the templates below would come out differently: it voids the cache
 OWN_WORD_ZIPF = 4.5  # your own words count as at least this common
 CONTRACTION_LEAD = 1.0  # "don't" is ten times as common as "dont": offer only the former
 RUDE = {
     "shit", "shits", "fuck", "fucks", "fucked", "fucking",
     "bitch", "cunt", "cock", "dick", "slut", "whore",
 }  # fmt: skip
+ODD_PAIR = 1.0  # zipf: nearly every pair of letters is on some list, few are words
 RUDE_HANDICAP = 2.0  # zipf: "sit" must never come out as its neighbour; the orbs still offer it
+LN10 = math.log(10)
 BATCH = 4096
+
+# Reading a line, next to what [scribe] says. Lengths in key widths.
+OFFSET = 0.4  # how far the whole line lies beside the word, each way
+OFFSET_SHARE = 0.6  # of the mean distance: the rest is chance
+SCALE = 0.1  # by how much it is drawn too large or too small
+FIRM = 5.0  # key widths squared: a word that spreads less than this is hardly ever stretched
+STRETCH = 0.7, 1.4
+STRAY = 6.0  # for each key width before the first letter and after the last one
+BACK = 6.0  # for each key width against the way to the next letter
+ROUGH = 0.4  # the first look: how far each point may be off
+CAREFUL = 150  # words that get the second look
+SPACING, MOST_POINTS = 0.4, 60
+ASKED = 40  # words that the prior is asked about
+LONGEST = 24  # letters, doubles counted once
+
+CENTRES = np.array(list(KEYS.values()), np.float32)
+LETTER = {c: i for i, c in enumerate(KEYS)}
+Prior = Callable[[list[str]], np.ndarray]
 
 
 # -- geometry, shared with the spells --------------------------------------
@@ -115,6 +137,30 @@ def vocabulary(cfg: ScribeCfg) -> list[tuple[str, float]]:
     return [(w, z) for w, z in {**common, **own}.items() if len(letters_of(w)) >= 2]
 
 
+def _hindi() -> dict[str, float]:
+    """word: zipf, the list in hinglish.txt."""
+    from keymouse.scribe.speller import _hinglish  # not above: it needs this module itself
+
+    return _hinglish()[0]
+
+
+def drawable(cfg: ScribeCfg) -> list[tuple[str, float]]:
+    """The vocabulary, with Hindi in Latin letters and chat words, in every usual spelling."""
+    from keymouse.scribe.speller import SHORT_WORDS
+
+    own = {w.lower(): w for w in cfg.my_words}  # your spelling replaces ours here as well
+    found = {
+        w: z - ODD_PAIR * (len(w) == 2 and w not in SHORT_WORDS and w.lower() not in own)
+        for w, z in vocabulary(cfg)
+        if len(letters_of(w)) <= LONGEST
+    }
+    for word, z in _hindi().items():
+        if 2 <= len(letters_of(word)) <= LONGEST:
+            w = own.get(word, word)
+            found[w] = max(z, found.get(w, 0.0))
+    return list(found.items())
+
+
 def build(words: list[str], n: int) -> np.ndarray:
     """(len(words), n, 2): every word as n points equally spaced along its keys."""
     paths = [[KEYS[c] for c in letters_of(w)] for w in words]
@@ -130,29 +176,99 @@ def build(words: list[str], n: int) -> np.ndarray:
 
 @dataclass(frozen=True, slots=True)
 class Near:
-    """The words that start and end where the sweep does, and how far each is from it."""
+    """The words that may be meant, and the line that was drawn."""
 
     index: np.ndarray  # into Scribe.words
-    loc: np.ndarray  # root mean square over the path: one letter far off costs more than many near
-    shape: np.ndarray
-    ends: np.ndarray  # first and last point together
     logf: np.ndarray
+    keys: np.ndarray  # (words, letters, 2): the places of their letters, the last one repeated,
+    # after the whole word was moved and stretched a little towards the line
+    size: np.ndarray  # letters
+    moved: np.ndarray  # what that costs
+    line: np.ndarray  # (n, 2), equally spaced
+    step: float  # key widths between its points
 
     def score(self, cfg: ScribeCfg) -> np.ndarray:
-        return cfg.freq_weight * self.logf - 0.5 * (
-            (self.loc / cfg.sigma_loc) ** 2
-            + (self.shape / cfg.sigma_shape) ** 2
-            + (self.ends / cfg.sigma_ends) ** 2
-        )
+        return cfg.freq_weight * self.logf - self.moved - self._cost(cfg)
+
+    def best(self, k: int, cfg: ScribeCfg) -> "Near":
+        """Only the k likeliest."""
+        keep = np.argsort(-self.score(cfg), kind="stable")[:k]
+        words = (a[keep] for a in (self.index, self.logf, self.keys, self.size, self.moved))
+        return Near(*words, self.line, self.step)
+
+    def _cost(self, cfg: ScribeCfg) -> np.ndarray:
+        """What it costs to lead the line past all letters of each word in turn, at best.
+
+        cost[w, i]: the letters so far are done, the last of them at point i. The next letter may
+        lie at any later point j, and everything from i to j has to be near the straight way
+        between the two and to go forward on it. Sums along the line make this one minimum.
+        """
+        order = np.argsort(-self.size, kind="stable")  # longest first: the finished ones drop out
+        size, keys = self.size[order], self.keys[order]
+        x, y = self.line.T[:, None]
+        dx, dy = np.diff(self.line, axis=0).T
+        along = self.step * np.arange(len(self.line), dtype=np.float32)
+        aside = self.step / (2 * cfg.sigma_shape**2)
+
+        def misses(letter: int, m: int, sigma: float) -> np.ndarray:
+            kx, ky = keys[:m, letter].T[:, :, None]
+            return ((x - kx) ** 2 + (y - ky) ** 2) / (2 * sigma**2)
+
+        cost = misses(0, len(size), cfg.sigma_ends) + STRAY * along
+        rest = STRAY * (along[-1] - along)
+        total = np.empty(len(size), np.float32)
+        for letter in range(1, keys.shape[1]):
+            m, on = (int(np.count_nonzero(size > n)) for n in (letter, letter + 1))
+            a = keys[:m, letter - 1]
+            way = keys[:m, letter] - a
+            length = np.sqrt((way**2).sum(axis=1))
+            ux, uy = (way / length[:, None]).T[:, :, None]
+            px, py = x - a[:, 0, None], y - a[:, 1, None]
+            t = np.minimum(np.maximum(px * ux + py * uy, 0), length[:, None])
+            passed = np.cumsum(((px - t * ux) ** 2 + (py - t * uy) ** 2) * aside, axis=1)
+            passed[:, 1:] += np.cumsum(np.maximum(-(dx * ux + dy * uy), 0) * BACK, axis=1)
+            reached = np.minimum.accumulate(cost[:m] - passed, axis=1) + passed
+            ended = reached[on:] + misses(letter, m, cfg.sigma_ends)[on:] + rest
+            total[order[on:m]] = ended.min(axis=1)
+            cost = reached[:on] + misses(letter, on, cfg.sigma_loc)
+        return total
 
 
 class Scribe:
-    def __init__(self, cfg: ScribeCfg, cache_dir: Path | None = None):
+    """Not thread safe: one thread reads and learns."""
+
+    def __init__(self, cfg: ScribeCfg, cache_dir: Path | None = None, extra_words=()):
+        """extra_words: what the user has taught the app, on top of the vocabulary."""
         self.cfg = cfg
-        self.words, zipf, self.templates = _load(cfg, cache_dir)
-        self.logf = zipf * math.log(10)
-        self._shapes = shape(self.templates)
-        self._ends = self.templates[:, [0, -1]]
+        self.words, zipf, self.templates, self._places = _load(cfg, cache_dir)
+        self.logf = (zipf * LN10).astype(np.float32)
+        self._sum_up()
+        self.learn(*extra_words)
+
+    def _sum_up(self) -> None:
+        """What the first look needs, so that it is hardly more than one product with the line."""
+        self._sizes = 1 + (np.diff(self._places.astype(int), axis=1) != 0).sum(axis=1)
+        self._flat = self.templates.reshape(len(self.words), -1)
+        self._middles = self.templates.mean(axis=1)
+        squares = np.einsum("ij,ij->i", self._flat, self._flat) / self.templates.shape[1]
+        self._spreads = squares - (self._middles**2).sum(axis=1)
+        self._lasts = self._places[np.arange(len(self.words)), self._sizes - 1]
+
+    def learn(self, *words: str) -> None:
+        """From now on these are words like any other."""
+        own = np.float32(OWN_WORD_ZIPF * LN10)
+        known = {w.lower(): i for i, w in enumerate(self.words)}
+        for i in {known[w.lower()] for w in words if w.lower() in known}:
+            self.logf[i] = max(self.logf[i], own)
+        new = [w for w in dict.fromkeys(words) if w.lower() not in known]
+        new = [w for w in new if 2 <= len(letters_of(w)) <= LONGEST]
+        if not new:
+            return
+        self.words = self.words + new
+        self.logf = np.append(self.logf, np.full(len(new), own))
+        self.templates = np.concatenate([self.templates, build(new, self.cfg.points)])
+        self._places = np.concatenate([self._places, _places(new)])
+        self._sum_up()
 
     def is_tap(self, points) -> bool:
         """Judged by how far it got, not how long it is: an unsteady tap wanders on the spot."""
@@ -160,38 +276,83 @@ class Scribe:
         return not len(p) or float(np.linalg.norm(p - p[0], axis=1).max()) < self.cfg.tap
 
     def measure(self, points) -> Near | None:
-        """None when the sweep goes nowhere."""
+        """None when the line goes nowhere, or nowhere near any word."""
         p = clean(points)
-        if path_length(p) == 0:
+        length = path_length(p)
+        if length == 0:
             return None
-        stroke = resample(p, self.cfg.points).astype(np.float32)
-        ends = gaps(self._ends, stroke[[0, -1]])
-        off = ends.max(axis=1)
-        near = np.flatnonzero(off <= self.cfg.prune)
+        rough = resample(p, self.cfg.points).astype(np.float32)
+        first, last = (np.linalg.norm(CENTRES - rough[i], axis=1) for i in (0, -1))
+        far = np.maximum(first[self._places[:, 0]], last[self._lasts])
+        near = np.flatnonzero(far <= self.cfg.prune)
         if not len(near):
-            near = np.flatnonzero(off <= 2 * self.cfg.prune)
+            near = np.flatnonzero(far <= 2 * self.cfg.prune)
+        if not len(near):
+            return None
+        # A rough look, point by point, leaves few enough for a careful one. Moving and stretching
+        # each word towards the line leaves the rest of the gap.
+        flat, n = rough.ravel(), len(rough)
+        middle, sum_up = rough.mean(axis=0), (self._flat @ flat)[near] / n
+        centre = self._middles[near]
+        spread = self._spreads[near]
+        goes_along = sum_up - centre @ middle
+        stretch = (goes_along + FIRM) / (spread + FIRM)
+        np.clip(stretch, *STRETCH, out=stretch)
+        off = middle - centre
+        gap = (
+            np.dot(flat, flat) / n - middle @ middle + stretch * (stretch * spread - 2 * goes_along)
+        )
+        beside = (off**2).sum(axis=1)
+        gap += (1 - OFFSET_SHARE) * beside
+        moved = OFFSET_SHARE**2 * beside / (2 * OFFSET**2) + (stretch - 1) ** 2 / (2 * SCALE**2)
+        likely = self.cfg.freq_weight * self.logf[near] - gap / (2 * ROUGH**2)
+        keep = slice(None)
+        if len(near) > CAREFUL:
+            keep = np.sort(np.argpartition(-likely, CAREFUL)[:CAREFUL])
+        near, centre, stretch, moved = near[keep], centre[keep], stretch[keep], moved[keep]
+        centre, to = centre[:, None], (centre + OFFSET_SHARE * off[keep])[:, None]
+        size = self._sizes[near]
+        n = min(MOST_POINTS, max(8, round(length / SPACING)))
         return Near(
             index=near,
-            loc=np.sqrt((gaps(self.templates[near], stroke) ** 2).mean(axis=1)),
-            shape=mean_gap(self._shapes[near], shape(stroke)),
-            ends=np.hypot(*ends[near].T),
             logf=self.logf[near],
+            keys=to + stretch[:, None, None] * (CENTRES[self._places[near, : size.max()]] - centre),
+            size=size,
+            moved=moved,
+            line=resample(p, n).astype(np.float32),
+            step=length / (n - 1),
         )
 
-    def decode(self, points, k: int = 5) -> list[Candidate]:
-        """The k likeliest words, best first. Empty when the sweep looks like no word at all."""
+    def decode(self, points, k: int = 5, prior: Prior | None = None) -> list[Candidate]:
+        """The k likeliest words, best first. Empty when the line looks like no word at all.
+
+        prior: what speaks for each of these words besides the line, such as the word before, as
+        natural logarithms. It is asked about the best few dozen only.
+        """
         near = self.measure(points)
         if near is None:
             return []
         scores = near.score(self.cfg)
-        best = np.argsort(-scores, kind="stable")[:k]
-        return [Candidate(self.words[near.index[i]], float(scores[i])) for i in best]
+        best = np.argsort(-scores, kind="stable")[: max(k, ASKED) if prior else k]
+        words, scores = [self.words[i] for i in near.index[best]], scores[best]
+        if prior:
+            scores = scores + np.asarray(prior(words), dtype=float)
+        order = np.argsort(-scores, kind="stable")[:k]
+        return [Candidate(words[i], float(scores[i])) for i in order]
+
+
+def _places(words: list[str]) -> np.ndarray:
+    """The numbers of the keys of each word, the last one repeated."""
+    paths = [[LETTER[c] for c in letters_of(w)] for w in words]
+    return np.array([p + [p[-1]] * (LONGEST - len(p)) for p in paths], np.uint8)
 
 
 # -- the cache -------------------------------------------------------------
 
+Made = tuple[list[str], np.ndarray, np.ndarray, np.ndarray]  # words, zipf, templates, places
 
-def _load(cfg: ScribeCfg, cache_dir: Path | None) -> tuple[list[str], np.ndarray, np.ndarray]:
+
+def _load(cfg: ScribeCfg, cache_dir: Path | None) -> Made:
     if cache_dir is None:
         return _make(cfg)
     inputs = [
@@ -203,6 +364,8 @@ def _load(cfg: ScribeCfg, cache_dir: Path | None) -> tuple[list[str], np.ndarray
         KEYS,
         OWN_WORD_ZIPF,
         CONTRACTION_LEAD,
+        ODD_PAIR,
+        sorted(_hindi().items()),
     ]
     key = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()[:16]
     path = Path(cache_dir) / f"scribe-{key}.npz"
@@ -210,9 +373,15 @@ def _load(cfg: ScribeCfg, cache_dir: Path | None) -> tuple[list[str], np.ndarray
         # Our own handle: np.load leaves its one open on a damaged file, and Windows would then
         # refuse to replace it.
         with path.open("rb") as f, np.load(f, allow_pickle=False) as z:
-            words, zipf, templates = z["words"].tolist(), z["zipf"], z["templates"]
-        if templates.shape == (len(words), cfg.points, 2) and zipf.shape == (len(words),):
-            return words, zipf, templates
+            words, zipf = z["words"].tolist(), z["zipf"]
+            templates, places = z["templates"], z["places"]
+        n = len(words)
+        if (
+            templates.shape == (n, cfg.points, 2)
+            and zipf.shape == (n,)
+            and places.shape == (n, LONGEST)
+        ):
+            return words, zipf, templates, places
         log.warning("scribe cache has the wrong shape, rebuilding")
     except FileNotFoundError:
         pass
@@ -226,13 +395,14 @@ def _load(cfg: ScribeCfg, cache_dir: Path | None) -> tuple[list[str], np.ndarray
     return made
 
 
-def _make(cfg: ScribeCfg) -> tuple[list[str], np.ndarray, np.ndarray]:
-    words, zipf = zip(*vocabulary(cfg), strict=True)
-    return list(words), np.array(zipf), build(list(words), cfg.points)
+def _make(cfg: ScribeCfg) -> Made:
+    words, zipf = zip(*drawable(cfg), strict=True)
+    return list(words), np.array(zipf), build(list(words), cfg.points), _places(list(words))
 
 
-def _save(path: Path, words: list[str], zipf: np.ndarray, templates: np.ndarray):
-    arrays = {"words": np.array(words), "zipf": zipf, "templates": templates}
+def _save(path: Path, words: list[str], *parts: np.ndarray):
+    names = ("words", "zipf", "templates", "places")
+    arrays = dict(zip(names, (np.array(words), *parts), strict=True))
     write_whole(path, lambda f: np.savez(f, **arrays))
     for old in path.parent.glob("scribe-*.npz"):
         if old != path:

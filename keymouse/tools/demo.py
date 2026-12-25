@@ -20,6 +20,7 @@ import numpy as np
 from keymouse import config, layout
 from keymouse import contracts as c
 from keymouse.eyes.landmarker import Look
+from keymouse.habits import COLUMNS, HOME_KEYS
 from keymouse.reflex import poses
 from keymouse.reflex.reach import keyboard_box, pointing_box
 from keymouse.tools import puppet
@@ -27,10 +28,10 @@ from keymouse.tools import puppet
 STAGE = (1280, 720)  # logical pixels of a rendered show
 GIF_WIDTH = 960
 GIF_FRAME_MS = 30
-HERO_MS = 7080  # both hands, and the word the space bar will correct
+HERO_MS = 6150  # open hands in the middle of the second word
 HAND_MS = 1000 / 30
-WORD = "hwllo"  # a slip, for the space bar to correct
-LEFT = set("qwertasdfgzxcvb")  # typed by the left hand
+TYPED = "it really "  # by open hands
+DRAWN = "works"  # by two fingers held together
 QUESTION = "so, does it work?"
 CLOSING_MS = 120  # how long the puppet takes to join its fingers
 
@@ -45,7 +46,8 @@ class Beat:
     join: float = 0.0
     tap: bool = False
     left: tuple[float, float] | None = None  # where the other hand gets to, None: it is not there
-    left_tap: bool = False
+    strike: int | None = None  # both hands are open, and this finger taps: see KeyTap.finger
+    key: str = ""  # what it reaches for
 
 
 def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
@@ -67,19 +69,22 @@ def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
     pose = c.Pose
     start, chat, rest = screen(0.62, 0.66), screen(*chat_at), screen(0.5, 0.5)
     right, left = key("j"), key("f")
-    typing = []
-    for name in (*WORD, layout.SPACE, layout.ENTER):
-        if by_left := name in LEFT:
-            left = key(name)
-        else:
-            right = key(name)
-        typing += [
-            Beat(330, right, left=left),
-            Beat(90, right, left=left),
-            Beat(200, right, left=left, tap=not by_left, left_tap=by_left),
-        ]
-        if name == layout.SPACE:  # time to see what became of the word
-            typing.append(Beat(650, right, left=left))
+    typing = [Beat(1000, right, pose.PALM, left=left)]
+    for char in TYPED:
+        finger = 5 if char == " " else next(f for f, k in enumerate(COLUMNS) if char in k)
+        typing.append(Beat(210, right, pose.PALM, left=left, strike=finger, key=char))
+        typing.append(Beat(330 if char == " " else 60, right, pose.PALM, left=left))
+    typing.append(Beat(900, key(DRAWN[0]), pose.TWO))
+    typing.append(Beat(250, key(DRAWN[0]), pose.TWO, join=1))
+    typing += [Beat(270, key(k), pose.TWO, join=1) for k in DRAWN[1:]]
+    typing += [
+        Beat(120, key(DRAWN[-1]), pose.TWO, join=1),
+        Beat(900, key(DRAWN[-1]), pose.TWO),
+        Beat(700, key(layout.ENTER)),
+        Beat(200, key(layout.ENTER)),
+        Beat(200, key(layout.ENTER), tap=True),
+    ]
+    right = key(layout.ENTER)
     return [
         Beat(950, start, pose.PALM),
         Beat(250, start),
@@ -89,7 +94,6 @@ def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
         Beat(350, chat),
         Beat(650, rest, pose.SHAKA),
         Beat(350, rest),
-        Beat(450, right, left=key("f")),
         *typing,
         Beat(600, right),
         Beat(1050, right, pose.FIST),
@@ -97,6 +101,21 @@ def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
 
 
 Hands = tuple[c.HandFrame | None, c.HandFrame | None]
+
+
+def _fingers(beat: Beat, dip: float, left: bool) -> dict:
+    """How the fingers of an open hand at the keyboard are, thumb first."""
+    if beat.left is None:
+        return {}
+    strokes, aims = [0.0] * 5, [(0.0, 0.0)] * 5
+    if beat.strike is not None and (beat.strike < 5) is left:
+        f = 4 - beat.strike if left else beat.strike - 5
+        strokes[f] = 0.9 * dip
+        if beat.key in layout.KEYS:
+            (x, y), (hx, hy) = layout.KEYS[beat.key], layout.KEYS[HOME_KEYS[beat.strike]]
+            reach = min(1.0, 3 * dip)
+            aims[f] = ((hx - x if left else x - hx) * reach, (hy - y) * reach)
+    return dict(strokes=tuple(strokes), aim=tuple(aims), along=0.25, bend=0.4, pitch=35.0)
 
 
 def perform(beats: list[Beat], entry_ms: float = 500) -> Iterator[tuple[float, *Hands]]:
@@ -118,11 +137,16 @@ def perform(beats: list[Beat], entry_ms: float = 500) -> Iterator[tuple[float, *
             dip = np.sin(np.pi * u) ** 2
             sway = 0.002 * np.array((np.sin(t / 310), np.sin(t / 430)))
             ms = round(t)
-            hand = puppet.hand(beat.pose, tuple(at + sway), join, dip * beat.tap, t_ms=ms)
+            here = tuple(at + sway)
+            hand = puppet.hand(
+                beat.pose, here, join, dip * beat.tap, t_ms=ms, **_fingers(beat, dip, False)
+            )
             second = None
             if left is not None:
                 there = tuple(left_from + (left - left_from) * ease + sway[::-1])
-                second = puppet.hand(at=there, tap=dip * beat.left_tap, left=True, t_ms=ms)
+                second = puppet.hand(
+                    beat.pose, there, left=True, t_ms=ms, **_fingers(beat, dip, True)
+                )
             yield t, hand, second
             t += HAND_MS
         at, other, join, begin = np.array(beat.to), left, beat.join, begin + beat.ms
@@ -190,12 +214,18 @@ class Director:
 
     def __init__(self, cfg: config.Config, halo, chat: Chat):
         from keymouse.app import Pilot
+        from keymouse.scribe.decoder import Scribe
         from keymouse.scribe.speller import Speller
         from keymouse.timing import Timings
         from keymouse.writer import Writer
 
         self._writer = Writer(
-            cfg, touch=chat, guard=Open(), make_speller=lambda: Speller(cfg.scribe), cue=halo.cue
+            cfg,
+            touch=chat,
+            guard=Open(),
+            make_speller=lambda: Speller(cfg.scribe),
+            make_scribe=lambda: Scribe(cfg.scribe),
+            cue=halo.cue,
         )
         self._writer.load()
         parts = dict(touch=chat, halo=halo, timings=Timings(), writer=self._writer)

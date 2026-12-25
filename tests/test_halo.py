@@ -672,3 +672,81 @@ def test_scrolling_shows_which_way_and_how_hard(rig):
     down = light(-1.0)
     assert down[1] > calm[1] and down[1] - calm[1] > down[0] - calm[0]
     light(math.nan)
+
+
+# -- typing with all fingers and drawing words --------------------------------
+
+
+def tips(shift=0.0, down=()):
+    home = "asdf  jklp"
+    return tuple(
+        c.Tip((layout.KEYS[k][0] + shift, layout.KEYS[k][1]), k, f, f in down)
+        for f, k in enumerate(home)
+        if k != " "
+    )
+
+
+def test_every_fingertip_of_open_hands_has_a_light(rig):
+    rig.play(1500, **typing(pen=None, hand=None))
+    dark = {k: near(rig, layout.KEYS[k], 14).copy() for k in "asdfjkl"}
+    other = c.Finger(hand(left=True), (0.0, 0.0), tips=tips()[:4])
+    for _ in range(10):
+        rig.play(66, **typing(pen=None, tips=tips()[4:], other=other))
+    for k, before in dark.items():
+        assert np.abs(near(rig, layout.KEYS[k], 14) - before).max() > 60, k
+    rig.play(500, **typing(pen=None, tips=tips(down=(6,))[4:], other=other))
+    assert rig.halo._tips.keys == {"j"}
+    assert rig.halo._ghost._seen.goal == 0 and rig.halo._ring._seen.goal == 0
+    rig.play(1500, **typing(pen=None, hand=None))
+    for k, before in dark.items():
+        assert np.abs(near(rig, layout.KEYS[k], 14) - before).max() < 12, k
+
+
+def test_leaving_the_keyboard_takes_the_fingertips_along(rig):
+    rig.play(600, **typing(pen=None, tips=tips()))
+    rig.play(900, **pointing())
+    assert not rig.halo._tips.pens(rig.now) and not rig.halo._tips.keys
+
+
+def test_a_word_in_the_making_has_a_caret(rig):
+    rig.play(1500, **typing())
+    rig.cue(c.Words(("hello", "help"), 0))
+    rig.play(600, **typing())
+    plain = near(rig, layout.SLOTS["slot1"], 60).copy()
+    rig.cue(c.Composing("hello"))
+    rig.play(100, **typing())
+    assert np.abs(near(rig, layout.SLOTS["slot1"], 60) - plain).max() > 60
+    rig.cue(c.Composing(""))
+    rig.play(100, **typing())
+    assert np.abs(near(rig, layout.SLOTS["slot1"], 60) - plain).max() < 12
+
+
+@pytest.mark.parametrize("which", ["first", "second"])
+def test_a_drawn_line_becomes_the_word(rig, which):
+    line = np.array([(layout.KEYS[k][0], layout.KEYS[k][1]) for k in "helo"], float)
+    rig.play(1200, **typing())
+    for n in range(1, 5):
+        here = tuple(line[n - 1])
+        if which == "first":
+            rig.play(100, **typing(pen=here, stroke=line[:n]))
+        else:
+            other = c.Finger(hand(left=True), here, stroke=line[:n])
+            rig.play(100, **typing(other=other))
+    comet = rig.halo._comet if which == "first" else rig.halo._comet2
+    assert comet._points is not None and len(comet._points) == 4
+    rig.cue(c.Drawn("hello", line), c.Words(("hello", "hell"), 0))
+    assert rig.halo._passing and comet._points is None
+    rig.play(1500, **typing())
+    assert not rig.halo._passing
+    rig.cue(c.Drawn("", np.zeros((0, 2))), c.Drawn("x" * 40, np.full((3, 2), np.nan)))
+    rig.pixels()
+
+
+def test_an_open_hand_that_has_not_settled_yet_draws_nothing_and_breaks_nothing(rig, monkeypatch):
+    wrong = []
+    monkeypatch.setattr("sys.excepthook", lambda *e: wrong.append(e))
+    other = c.Finger(hand(left=True), None)
+    rig.play(200, **typing(pen=None, other=other))
+    rig.play(200, **typing(other=other))
+    rig.pixels()
+    assert not wrong and rig.halo._second.key is None

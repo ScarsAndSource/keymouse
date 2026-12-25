@@ -74,6 +74,47 @@ def test_the_other_fingers_go_along_less_and_less():
     assert sinks == sorted(sinks, reverse=True) and sinks[-1] > 0
 
 
+@pytest.mark.parametrize("left", [False, True])
+@pytest.mark.parametrize("pitch", [0, 45, 80])
+def test_each_finger_taps_by_itself_and_takes_its_neighbours_along(pitch, left):
+    def bends(**how):
+        w = puppet.hand(Pose.PALM, pitch=pitch, left=left, bend=0.7, **how).world.tolist()
+        return np.array(poses.bends(w, left))
+
+    for finger in range(4):
+        strokes = [0.0] * 5
+        strokes[finger + 1] = 1.0
+        went = bends(strokes=tuple(strokes)) - bends()
+        assert went[finger] > 0.5 and np.delete(went, finger) == pytest.approx(0, abs=1e-3)
+        along = bends(strokes=tuple(strokes), along=0.5) - bends()
+        for other in range(4):
+            share = 0.5 ** abs(other - finger)
+            assert along[other] == pytest.approx(share * went[finger], abs=0.05)
+
+
+def test_a_thumb_taps_under_the_hand():
+    def height(**how):
+        h = puppet.hand(Pose.PALM, **how)
+        return poses.thumb_height(flat(h), h.world)
+
+    for how in (dict(), dict(pitch=70), dict(left=True, pitch=40)):
+        assert height(**how) - height(strokes=(1.0, 0, 0, 0, 0), **how) > 0.2
+        assert height(strokes=(0, 1.0, 0, 0, 0), **how) == pytest.approx(height(**how))
+
+
+def test_a_finger_reaches_for_other_keys_and_a_hand_turns():
+    aim = ((0, 0), (0, 0), (1.0, 0), (0, 0), (0, 0))
+    a, b = (flat(puppet.hand(Pose.PALM, **how)) for how in ({}, dict(aim=aim)))
+    assert b[12][0] - a[12][0] == pytest.approx(puppet.KEY * 0.22, rel=0.1)
+    assert b[8] == pytest.approx(a[8])
+    a, b = (flat(puppet.hand(Pose.PALM, bend=1.0, aim=((0, 0), (0, y), *[(0, 0)] * 3)))
+            for y in (0, 1.0))  # fmt: skip
+    assert b[8][1] < a[8][1] - 0.02 and b[12] == pytest.approx(a[12])
+    for left in (False, True):  # the wrist goes outwards
+        p = flat(puppet.hand(Pose.PALM, roll=30, left=left))
+        assert (p[0][0] > p[9][0]) != left
+
+
 def test_tremor_is_slow_noise_of_the_right_size():
     tremor = puppet.Tremor(0.012, memory_ms=40, seed=3)
     off = np.array([tremor.at(t).ravel() for t in range(0, 20_000, 33)])

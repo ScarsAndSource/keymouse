@@ -229,7 +229,9 @@ class Second:
 
     def read(self, finger: Finger | None, board, now: float) -> None:
         """One camera frame. A single one without the hand is a slip of the tracker."""
-        if finger is None or not (np.isfinite(finger.hand).all() and np.isfinite(finger.pen).all()):
+        # An open hand has no pen: its fingertips are drawn, or it has not settled yet.
+        there = finger is not None and finger.pen is not None
+        if not there or not (np.isfinite(finger.hand).all() and np.isfinite(finger.pen).all()):
             if self._missed:
                 self.leave(now)
             self._missed = True
@@ -364,3 +366,62 @@ class Edge:
         for i in range(2):
             _arrow(scene, (x + dx * (34 + 14 * i), y + dy * (34 + 14 * i)), (dx, dy), 10.0, AURUM,
                    seen * (0.95 - 0.35 * i))  # fmt: skip
+
+
+class Tips:
+    """The fingertips of open hands: one light for each finger, on the key it is over."""
+
+    RADIUS = 9.0
+
+    def __init__(self, dpr: float):
+        self.dpr = dpr
+        self._at = [Follow() for _ in range(10)]
+        self._seen = [Ramp() for _ in range(10)]
+        self._down = [Ramp() for _ in range(10)]
+        self._missed = [0] * 10
+        self.keys: frozenset[str] = frozenset()  # under a finger that is going down
+
+    def read(self, tips, board, now: float) -> None:
+        """One camera frame: the fingertips of both hands."""
+        there = {t.finger: t for t in tips if 0 <= t.finger < 10 and np.isfinite(t.at).all()}
+        self.keys = frozenset(t.key for t in there.values() if t.down and t.key)
+        for f in range(10):
+            tip = there.get(f)
+            if tip is None:
+                self._missed[f] += 1
+                if self._missed[f] > 1:  # a single frame is a slip of the tracker
+                    self._seen[f].to(0.0, 200, now)
+                continue
+            self._missed[f] = 0
+            if self._seen[f].at(now) == 0:
+                self._at[f] = Follow()
+            self._at[f].aim(board.to_screen(tip.at), now)
+            self._seen[f].to(1.0, 160, now)
+            self._down[f].to(float(tip.down), 60, now)
+
+    def leave(self, now: float) -> None:
+        self.keys = frozenset()
+        for seen in self._seen:
+            seen.to(0.0, 200, now)
+
+    def pens(self, now: float) -> list[np.ndarray]:
+        """Where they are on screen."""
+        return [
+            at.at(now)
+            for at, seen in zip(self._at, self._seen, strict=True)
+            if at.goal is not None and seen.goal > 0
+        ]
+
+    def moving(self, now: float) -> bool:
+        return any(p.moving(now) for p in (*self._at, *self._seen, *self._down))
+
+    def draw(self, scene, now: float) -> None:
+        for at, seen, down in zip(self._at, self._seen, self._down, strict=True):
+            strength = seen.at(now)
+            if at.goal is None or strength <= 0:
+                continue
+            (x, y), pressed = at.at(now), down.at(now)
+            ink = theme.mix(FROST, AURUM, pressed)
+            radius = self.RADIUS * (1 - 0.35 * pressed)
+            scene.arcs(x, y, radius, [(0, TURN)], ink, 1.3 + pressed, strength * 0.75)
+            scene.sprite(theme.star(FROST, 1.6, self.dpr), x, y, strength)

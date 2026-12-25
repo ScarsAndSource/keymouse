@@ -72,6 +72,10 @@ class Tap:
         lazy = sorted(self._depths)[len(self._depths) // 4]
         self.press = min(self.PRESS[1], max(self.PRESS[0], self.SHARE * lazy))
 
+    def _tapped(self, deep: float) -> None:
+        self._depths.append(deep)
+        self._learn()
+
     def reset(self) -> None:
         self._seen: deque[tuple[int, float, float, float, bool]] = deque()  # see update()
         self._believe_ms: int | None = None
@@ -121,8 +125,7 @@ class Tap:
             self._restart(low[0])
             if tapped:
                 self._last_ms = low[0]
-                self._depths.append(deep)
-                self._learn()
+                self._tapped(deep)
                 return began
         return None
 
@@ -188,6 +191,30 @@ class Tap:
         while len(self._seen) > 1 and self._seen[0][0] < t_ms:
             self._seen.popleft()
         self._rest = self._peak()
+
+
+class FingerTap(Tap):
+    """The same for one of the fingers of an open hand.
+
+    It cannot know alone whether it tapped or went along with its neighbour. So it does not learn
+    from a dip before somebody says that it `led`. A `press` that was found out in practice stays.
+    """
+
+    def __init__(self, cfg: TapCfg, press: float | None = None):
+        self._fixed = press
+        self.deep = 0.0  # of the last dip
+        super().__init__(cfg)
+
+    def _learn(self) -> None:
+        super()._learn()
+        if self._fixed is not None:
+            self.press = self._fixed
+
+    def _tapped(self, deep: float) -> None:
+        self.deep = deep
+
+    def led(self, deep: float) -> None:
+        super()._tapped(deep)
 
 
 class Swipe:

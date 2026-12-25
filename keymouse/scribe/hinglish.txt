@@ -198,13 +198,19 @@ motu, patlu, golu, pappu, raju, munna, munni, chintu, pinky, bablu, guddu, sharm
 guptaji
 
 # Verbs, which take all the endings of ENDINGS in speller.py.
+[4.6]
+padega, padegi, padta, padti, pada, padi, reh, rehta rahta, rehti rahti, rehte rahte, agle, agla,
+pichle, pichla, pichli, agli, teesra, teesri, baare, saaf, ganda, gandi, khada, khadi, khade, baap,
+bachche, rupaye rupay, barsaat, kaagaz kagaz, daud, daudna, alvida, itwaar, somwar, mangalwar,
+budhwar, guruwar, shukrawar, shaniwar
+
 [3.6 verbs]
 kar, bol, sun, dekh, likh, padh, soch, samajh, mil, chal, ruk, baith, uth, bhej, rakh, chhod chod,
 khol, khel, ghum, mar, maar, bhag, has, nach, jeet, haar, nikal, pahunch, gir, tod, jod, kharid,
 bech, badal, pehen, dhund, puch, maan, jaan, dar, lad, sikh, bach, utar, phek, pakad, chadh, bhar,
 jal, sambhal, sudhar, bhul, dhoond, banwa, karwa, bata, laga, hata, mana, bana, bula, baja, jala,
 sula, dikha, sikha, samjha, uda, ghuma, chala, bacha, utha, padha, suna, mila, kha, pi, so, ro,
-ga, dho, naha
+ga, dho, naha, daud, pad
 
 # Chat slang and names of things people write about.
 [4.6 chat]

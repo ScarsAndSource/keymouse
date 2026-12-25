@@ -1,6 +1,7 @@
 import math
 
 import numpy as np
+import pytest
 
 from keymouse.contracts import Pose
 from keymouse.reflex import poses
@@ -47,6 +48,28 @@ def test_lists_and_arrays_read_the_same_and_zeros_do_not_crash():
     assert poses.gap(zero[:, :2]) == math.inf and poses.lift(zero[:, :2], zero) == 0.0
     assert not poses.reaching(zero)
     poses.pose(zero)
+
+
+@pytest.mark.parametrize("pitch", [0, 40, 80])
+def test_open_hands_pointing_hands_and_left_ones_are_told_apart(pitch):
+    def openness(pose, **how):
+        return poses.openness(puppet.hand(pose, pitch=pitch, **how).world.tolist())
+
+    assert openness(Pose.PALM) > 1.5 and openness(Pose.PALM, bend=1.0) > 1.3
+    for pose in (Pose.POINT, Pose.TWO, Pose.FIST, Pose.SHAKA, Pose.THUMB_UP):
+        assert openness(pose) < 1.0
+    for left in (False, True):
+        assert poses.is_left(flat(puppet.hand(Pose.PALM, pitch=pitch, left=left))) == left
+
+
+def test_bends_do_not_depend_on_the_side_or_the_tilt():
+    straight = poses.bends(puppet.hand(Pose.PALM).world.tolist(), False)
+    for left in (False, True):
+        for pitch in (0, 80):
+            w = puppet.hand(Pose.PALM, pitch=pitch, left=left).world.tolist()
+            assert poses.bends(w, left) == pytest.approx(straight, abs=1e-3)
+            fist = puppet.hand(Pose.FIST, pitch=pitch, left=left).world.tolist()
+            assert min(poses.bends(fist, left)) > max(straight) + 1.5
 
 
 def test_a_fist_an_open_palm_and_two_hooked_fingers_are_told_apart():

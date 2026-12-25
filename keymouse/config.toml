@@ -30,6 +30,8 @@ gap_ms = 100             # two taps are at least this far apart, low point to lo
 
 [typing]
 two_hands = true         # the index finger of either hand types
+all_fingers = true       # open hands type with every finger, like on a real keyboard
+draw = true              # two fingers together draw a line through the letters of a word
 widen = 1.35             # typing uses this much more of the picture sideways than [reach]: bigger keys
 
 [words]                  # all on this computer, and never in a password box
@@ -68,18 +70,18 @@ enabled = true           # listens for the two lists below, offline, on this com
 show = ["virtual keyboard", "open keyboard"]
 hide = ["close keyboard", "hide keyboard"]
 
-# --- [scribe], [oracle], [spells] and [spell_match] are parked: the app does not use them yet ---
-
-[scribe]
+[scribe]                 # words, and lines drawn through their letters
 points = 32
-sigma_loc = 0.25         # how far, in key widths, a sweep strays from its word on average
-sigma_shape = 0.15       # the same for its shape, whatever its place and size
-sigma_ends = 0.45        # the same for its first and last point, where people aim best
+sigma_loc = 0.4          # key widths: how far a line misses the keys it means
+sigma_shape = 0.33       # how far it strays from the straight way between two keys
+sigma_ends = 0.42        # how far it misses the first and the last key
 freq_weight = 0.8        # how much a common word is preferred
-prune = 1.5              # key widths around the first and last letter
+prune = 2.0              # key widths around the first and last letter
 vocabulary = 50000
 tap = 0.6                # staying within this many key widths of the start is a tap
 my_words = ["yk", "js", "maruti", "fastapi", "keymouse"]
+
+# --- [oracle], [spells] and [spell_match] are parked: the app does not use them yet ---
 
 [oracle]
 enabled = true

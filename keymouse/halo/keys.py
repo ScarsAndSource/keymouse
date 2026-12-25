@@ -300,6 +300,7 @@ class Strip:
     def __init__(self, board: layout.Board, dpr: float):
         self.dpr = dpr
         self._places = {name: Place((0, 0)) for name in layout.SLOTS}
+        self._composing = False
         self.move(board)
 
     def move(self, board: layout.Board) -> None:
@@ -310,6 +311,18 @@ class Strip:
     def say(self, options: tuple[str, ...], chosen: int | None, now: float) -> None:
         for i, place in enumerate(self._places.values()):
             place.say(options[i] if i < len(options) else "", i == chosen, now)
+
+    def compose(self, on: bool) -> None:
+        """The golden word is still being typed: it gets a caret."""
+        self._composing = on
+
+    def outline(self, word: str, n: int) -> np.ndarray:
+        """This word as n points on screen, where the strip shows it, or in its first place."""
+        shown = (p for p in self._places.values() if p.text == word)
+        place = next(shown, next(iter(self._places.values())))
+        room = self.ROOM * self.board.pitch
+        text, px = fit(word or "-", theme.WORD, self.board.pitch * STRIP_PX, room)
+        return theme.outline(theme.text_path(text, theme.WORD, px), n) + place.at
 
     def tap(self, name: str, now: float) -> None:
         if name in self._places:
@@ -333,6 +346,12 @@ class Strip:
             lit = name in on
             for text, gold, alpha in place.words(now):
                 self._word(scene, *place.at, text, gold, seen * alpha, lit)
+            if self._composing and place.text and place.gold(now) > 0.5:
+                style = theme.WORD, pitch * STRIP_PX
+                text, px = fit(place.text, *style, self.ROOM * pitch)
+                x = place.at[0] + theme.text_width(text, theme.WORD, px) / 2 + 5
+                line = [(x, place.at[1] - pitch * 0.2, x, place.at[1] + pitch * 0.2)]
+                scene.lines(line, AURUM, 2.0, seen * place.there(now))
             if lit and place.text:
                 x, y = place.at[0], place.at[1] + pitch * 0.30
                 ends = [(x - pitch * 0.3, y, x + pitch * 0.3, y)]

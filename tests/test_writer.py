@@ -6,11 +6,13 @@ import random
 import threading
 import time
 
+import numpy as np
 import pytest
-from fakes import FakeGuard, FakeSpeller, FakeTouch
+from fakes import FakeGuard, FakeScribe, FakeSpeller, FakeTouch
 
 from keymouse import config, layout, writer
 from keymouse import contracts as c
+from keymouse.habits import COLUMNS, THUMBS, Habit, Habits
 from keymouse.scribe.speller import Guess, Speller
 from keymouse.writer import Writer
 
@@ -18,19 +20,30 @@ SPECIAL = {" ": layout.SPACE, "<": layout.DELETE, "\n": layout.ENTER, "^": layou
 SPECIAL |= {"[": "slot1", "|": "slot2", "]": "slot3"}
 
 
+LINE = np.array([(2.0, 0.0), (5.0, 1.0)])
+
+
+def finger_of(char):
+    return next((f for f, column in enumerate(COLUMNS) if char in column), 8)
+
+
 class Rig:
     """Without the thread: every tap is handled at once. "<" is delete, "^" shift, "[|]" slots."""
 
-    def __init__(self, cfg, speller=None, **words):
+    def __init__(self, cfg, speller=None, scribe=None, habits=None, **words):
         cfg = dataclasses.replace(cfg, words=dataclasses.replace(cfg.words, **words))
         self.touch, self.guard, self.cues = FakeTouch(), FakeGuard(), []
         self.speller = speller or FakeSpeller()
+        self.now = 0.0
         self.w = Writer(
             cfg,
             touch=self.touch,
             guard=self.guard,
             make_speller=lambda: self.speller,
             cue=self.cues.append,
+            make_scribe=(lambda: scribe) if scribe else None,
+            habits=habits,
+            clock=lambda: self.now,
         )
         self.w.load()
 
@@ -46,6 +59,28 @@ class Rig:
         self.w.tap(c.KeyTap(SPECIAL.get(key, key), (x + dx, y + dy)))
         self.w.flush()
         return self.touch.box
+
+    def play(self, text):
+        """With open hands: every letter by the finger that is taught, "_" is a thumb."""
+        for char in text:
+            self.now += 1.0
+            key = layout.SPACE if char == "_" else SPECIAL.get(char, char)
+            at = (layout.PAD | layout.SLOTS)[key]
+            self.w.tap(c.KeyTap(key, at, 4 if char == "_" else finger_of(char)))
+            self.w.flush()
+        return self.touch.box
+
+    def draw(self, word=None):
+        if word:
+            self.w._scribe = FakeScribe(*word.split("|"))
+        self.w.stroke(c.StrokeDone(c.Stroke(1, LINE)))
+        self.w.flush()
+        return self.touch.box
+
+    @property
+    def composed(self):
+        said = self.said(c.Composing)
+        return said[-1].word if said else ""
 
     def said(self, kind):
         return [x for x in self.cues if isinstance(x, kind)]
@@ -522,3 +557,380 @@ def test_taking_back_a_joined_word_brings_back_what_stood_there(cfg):
     assert rig.type("en ") == "seven "
     assert rig.said(c.Corrected)[-1] == c.Corrected("se en", "seven")
     assert rig.type("<") == "se en "
+
+
+# -- open hands ---------------------------------------------------------------
+
+
+def test_a_word_is_composed_and_goes_in_with_the_thumb(rig):
+    assert rig.play("cat") == "" and rig.composed == "cat"
+    assert rig.strip == c.Words(("cat",), 0)
+    edits = []
+    edit = rig.touch.edit
+    rig.touch.edit = lambda n, text: edits.append((n, text)) or edit(n, text)
+    assert rig.play("_") == "cat " and edits == [(0, "cat ")]
+    assert rig.composed == "" and rig.strip == c.Words(("cat",), 0)
+    assert rig.play("then_") == "cat then "
+
+
+def test_what_is_golden_is_what_goes_in(rig):
+    rig.play("teh")
+    assert rig.composed == "the" and rig.strip == c.Words(("the", "teh"), 0)
+    assert rig.play("_") == "the "
+
+
+@pytest.mark.parametrize(("stop", "text"), [(",", "the,"), (".", "the."), ("^,", "the?")])
+def test_a_stop_puts_the_word_in(rig, stop, text):
+    rig.play("teh")
+    assert rig.type(stop) == text
+    assert rig.play("_cat_") == text + " cat "
+
+
+def test_enter_puts_the_word_in_and_sends_it(rig):
+    rig.play("cat_teh")
+    assert rig.type("\n") == "" and rig.touch.sent == ["cat the"]
+    assert rig.composed == "" and rig.strip == c.Words()
+
+
+def test_a_stop_goes_in_front_of_the_space_of_a_thumb(rig):
+    rig.play("cat_")
+    assert rig.type(",") == "cat,"
+    rig.play("_then_")
+    assert rig.type("^,") == "cat, then?"
+
+
+def test_a_thumb_that_bounces_types_one_space(rig):
+    thumb = c.KeyTap(layout.SPACE, None, 5)
+    for now, text in [(1, " "), (1.2, " "), (1.4, "  "), (1.5, "  "), (3, "   ")]:
+        rig.now = now
+        rig.w.tap(thumb)
+        rig.w.flush()
+        assert rig.touch.box == text
+    rig.play("cat")
+    rig.w.tap(thumb)
+    rig.w.tap(thumb)
+    rig.w.flush()
+    assert rig.touch.box == "   cat "
+
+
+def test_a_word_from_the_strip_is_put_in_with_its_space(rig):
+    rig.play("teh")
+    assert rig.type("|") == "teh " and rig.speller.known("teh"), "you insisted"
+    assert rig.play("_") == "teh ", "the space is there already"
+    assert rig.play("_") == "teh  "
+
+
+def test_the_strip_replaces_the_word_that_went_in(rig):
+    rig.play("cat_teh_")
+    assert rig.strip == c.Words(("the", "teh"), 0)
+    assert rig.type("|") == "cat teh " and rig.strip == c.Words(("the", "teh"), 1)
+    assert rig.type("[") == "cat the " and rig.type("]") == "cat the "
+    assert rig.speller.before[-1:] != ("teh",)
+    rig.play("c")
+    assert rig.type("|") == "cat the ", "that word is over"
+
+
+def test_a_new_word_can_be_drawn_from_then_on(cfg, home):
+    scribe = FakeScribe("cat")
+    rig = Rig(cfg, scribe=scribe)
+    rig.play("xqz")
+    assert rig.type("[") == "xqz " and scribe.learned == ["xqz"]
+    Rig(cfg, scribe=scribe)
+    assert scribe.learned == ["xqz"] * 2
+
+
+def test_the_strip_keeps_the_stop(rig):
+    rig.play("teh")
+    rig.type(".")
+    assert rig.type("|") == "teh."
+
+
+def test_delete_takes_back_the_last_tap(rig):
+    rig.play("cath")
+    assert rig.type("<") == "" and rig.composed == "cat"
+    assert rig.type("<<<") == "" and rig.composed == "" and rig.strip == c.Words()
+    rig.play("cat_c")
+    assert rig.type("<") == "cat " and rig.type("<") == "cat", "from here on as with one finger"
+    assert rig.type("<") == "ca"
+
+
+def test_delete_takes_a_word_back_above_the_keys(rig):
+    rig.play("a_the_")
+    assert rig.type("<") == "a " and rig.composed == "the"
+    assert rig.play("n_") == "a then ", "go on with it"
+    assert rig.type("<") == "a " and rig.type("<") == "a " and rig.composed == ""
+    assert rig.type("<") == "a", "somewhere before that word"
+
+
+def test_a_pointing_finger_adds_exact_letters(rig):
+    rig.play("ca")
+    assert rig.type("t") == "" and rig.composed == "cat"
+    assert rig.speller.composed[-1] == "cat" and rig.w._taps[-1].letter == "t"
+    assert rig.play("_") == "cat "
+
+
+def test_letters_typed_before_belong_to_the_word(rig):
+    assert rig.type("a t") == "a t"
+    assert rig.play("eh") == "a t" and rig.composed == "the"
+    assert rig.type("<<") == "a t" and rig.composed == ""
+    assert rig.type("eh ") == "a the "
+    rig.type("^te")
+    assert rig.play("h_") == "a the The "
+    assert rig.type("<") == "a the Te" and rig.type("<") == "a the "
+
+
+def test_capitals(rig):
+    rig.type("^")
+    rig.play("cat")
+    assert rig.composed == "Cat" and not rig.said(c.Shifted)[-1].on
+    assert rig.play("_cat_") == "Cat cat "
+
+
+def test_a_digit_puts_the_word_in_as_well(rig):
+    rig.play("cat")
+    assert rig.type("4") == "cat4"
+
+
+@pytest.mark.parametrize("how", ["reset", "focus", "foreign", "private"])
+def test_a_word_in_the_air_is_dropped(rig, how):
+    rig.play("cat")
+    if how == "reset":
+        rig.w.reset()
+        rig.w.flush()
+    elif how == "focus":
+        rig.guard.focus_token += 1
+    elif how == "foreign":
+        rig.touch.foreign = True
+    else:
+        rig.guard.private = True
+    rig.w.step()
+    rig.touch.foreign = False
+    if how != "private":
+        assert rig.composed == "" and rig.strip == c.Words()
+    assert rig.play("_") == ("" if how == "private" else " ")
+    assert rig.composed == ""
+
+
+def test_a_mouse_used_just_before_does_not_stop_you(rig):
+    """The touch says so until we type something, and a composed word types nothing for long."""
+    rig.touch.foreign = True
+    rig.play("cat")
+    assert rig.composed == "cat" and rig.play("_") == "cat "
+
+
+def test_nobody_touches_a_word_after_someone_else_came(rig):
+    rig.play("teh_")
+    rig.touch.foreign = True
+    assert rig.type("|") == "the "
+
+
+def test_a_password_box_takes_no_words(rig, home):
+    rig.guard.private = True
+    rig.w._scribe = FakeScribe("cat")
+    assert rig.play("cat_") == "" and rig.draw() == ""
+    assert [n.text for n in rig.said(c.Notice)] == [writer.PRIVATE]
+    assert rig.speller.composed == [] and rig.w._scribe.asked == 0 and not home.exists()
+    assert not rig.said(c.Composing) and not rig.said(c.KeyTapped)
+    assert rig.type("cat") == "cat"
+    rig.guard.focus_token += 1
+    rig.play("c")
+    assert len(rig.said(c.Notice)) == 2, "another field, another word about it"
+
+
+def test_a_field_that_turns_out_private_gets_nothing(rig):
+    rig.play("cat")
+    rig.guard.refresh = lambda: True
+    assert rig.play("_") == "" and rig.composed == "" and rig.said(c.Notice)
+
+
+def test_open_hands_before_the_words_are_there(cfg):
+    rig = Rig(cfg)
+    rig.w._speller = None
+    assert rig.play("cat") == "" and len(rig.said(c.Notice)) == 1
+    assert rig.play("_") == " ", "a thumb needs no words"
+
+
+@pytest.mark.parametrize("key", [".", "enter", "delete", "shift", "slot1", "4", "space"])
+def test_the_fingers_of_open_hands_type_letters_only(rig, key):
+    """However far from the letters they seem to come down. Only thumbs are the space."""
+    rig.play("cat_te")
+    rig.w.tap(c.KeyTap(key, (layout.PAD | layout.SLOTS)[key], 7))
+    rig.w.flush()
+    assert rig.touch.box == "cat " and not rig.touch.sent and len(rig.w._taps) == 3
+
+
+def test_a_burst_of_taps_is_looked_at_once(rig):
+    for char in "teh":
+        rig.w.tap(c.KeyTap(char, layout.PAD[char], finger_of(char)))
+    rig.w.tap(c.KeyTap(layout.SPACE, None, 4))
+    rig.w.flush()
+    assert rig.touch.box == "the " and rig.speller.composed == ["teh", ""]
+
+
+def test_the_aim_of_each_finger_is_learned(cfg):
+    fingers = tuple(Habit((0.2, 0.0)) for _ in range(10))
+    rig = Rig(cfg, habits=Habits(fingers))
+    assert rig.speller.habits.fingers == fingers
+    for _ in range(80):
+        for char in "hello":
+            x, y = layout.PAD[char]
+            rig.w.tap(c.KeyTap(char, (x + 0.4, y + 0.1), finger_of(char)))
+        rig.w.tap(c.KeyTap(layout.SPACE, None, 5))
+        rig.now += 1
+        rig.w.flush()
+    x, y = rig.w._hands.correct(6, (0.0, 0.0))
+    assert -0.42 < x < -0.27 and -0.12 < y < -0.05, "from 0.2 on the way to 0.4, and to 0.1"
+    x, y = rig.w._hands.correct(1, (0.0, 0.0))  # not a tap of its own, but its hand is askew
+    assert -0.3 < x < -0.21
+
+
+# -- drawn words --------------------------------------------------------------
+
+
+def test_a_drawn_word_is_typed_at_once(rig):
+    assert rig.draw("cat|car|cart|can") == "cat "
+    assert rig.strip == c.Words(("cat", "car", "cart"), 0)
+    assert rig.said(c.Drawn)[0].word == "cat" and rig.said(c.Drawn)[0].path is LINE
+    assert rig.type("]") == "cart " and rig.type("|") == "car "
+    assert rig.draw("then") == "car then "
+    assert rig.type("<") == "car " and rig.type("<") == "car"
+
+
+def test_stops_and_drawn_words(rig):
+    rig.draw("cat")
+    assert rig.type(" ") == "cat " and rig.type("<") == "cat"
+    assert rig.type(" ") == "cat "
+    rig.draw("then")
+    assert rig.type(",") == "cat then,"
+    assert rig.draw("the") == "cat then, the " and rig.type("<") == "cat then, "
+
+
+def test_a_word_in_the_making_goes_in_before_a_drawn_one(rig):
+    rig.play("teh")
+    assert rig.draw("cat") == "the cat "
+    rig.type("teh")
+    assert rig.draw("cat") == "the cat the cat "
+
+
+def test_a_drawn_capital(rig):
+    rig.type("^")
+    assert rig.draw("cat|i'm") == "Cat " and rig.strip.options == ("Cat", "I'm")
+
+
+def test_a_line_that_is_no_word(rig):
+    rig.w._scribe = FakeScribe()
+    assert rig.draw() == "" and rig.said(c.Notice) == [c.Notice("no word there")]
+
+
+def test_lines_before_the_words_are_there(rig):
+    assert rig.draw() == "" and rig.said(c.Notice) == [c.Notice(writer.NO_LIST)]
+
+
+def test_lines_from_before_a_click_are_void(rig):
+    rig.w._scribe = FakeScribe("cat")
+    rig.w.stroke(c.StrokeDone(c.Stroke(1, LINE)))
+    rig.w.reset()
+    rig.w.flush()
+    assert rig.touch.box == ""
+
+
+def test_the_words_before_help_a_drawn_one(real):
+    cfg, cache = real
+    speller, asked = Speller(cfg.scribe, cache), []
+
+    class Curious(FakeScribe):
+        def decode(self, points, k=5, prior=None):
+            asked.append(prior(["hai", "his"]))
+            return super().decode(points, k, prior)
+
+    rig = Rig(cfg, speller, Curious("hai"))
+    rig.type("kya kar raha ")
+    assert rig.draw() == "kya kar raha hai " and asked[0][0] > asked[0][1] + 1
+
+
+def test_a_scribe_that_fails_leaves_the_rest(cfg):
+    rig = Rig(cfg)
+    rig.w._make_scribe = lambda: 1 / 0
+    rig.w.load()
+    assert rig.play("cat_") == "cat "
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_whatever_happens_only_our_last_word_changes(cfg, seed):
+    """All three ways to type, mixed at random, with everything that can come in between."""
+    rng = random.Random(seed)
+    rig = Rig(cfg, scribe=FakeScribe("cat", "then", "hello"))
+    text = "text that was there "
+    rig.touch.box = text
+    for _ in range(2500):
+        box, sent, gold = rig.touch.box, len(rig.touch.sent), rig.composed
+        chance = rng.random()
+        if chance < 0.01:
+            rig.w.reset()
+            rig.w.flush()
+            gold = ""
+        elif chance < 0.02:
+            rig.guard.focus_token += 1
+            gold = ""
+        elif chance < 0.025:
+            rig.guard.private = not rig.guard.private
+        elif chance < 0.03:
+            rig.touch.foreign = True
+            rig.w.step()
+            rig.touch.foreign = False
+            gold = rig.composed
+        way = rng.choice("ooooooof d".replace(" ", "f"))
+        key = rng.choice("tehcalo" * 3 + "____,.<<^[|]\n")
+        private = rig.guard.private
+        if way == "d":
+            new = rig.draw()
+        elif way == "o":
+            new = rig.play(key)
+        else:
+            new = rig.type(key.replace("_", " "))
+        if private and way != "f":
+            assert new == box
+            continue
+        if len(rig.touch.sent) > sent:
+            assert key == "\n" and new == ""
+            continue
+        # Whatever stood before the last word but one is as it was, except for a plain delete.
+        kept = box.rstrip(" ,.?!").rpartition(" ")[0].rpartition(" ")[0]
+        assert new.startswith(kept)
+        if way == "o" and key != "_":  # fingers of open hands: letters, up in the air
+            assert new == box
+        elif way != "d" and key in "_,." and gold and not private:
+            assert new[:-1].endswith(gold) and len(new) <= len(box) + len(gold) + 1
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_all_three_ways_with_the_real_words(real, seed):
+    """Gold above the keys is what the thumb puts in, and nothing before it is touched."""
+    cfg, cache = real
+    rng = random.Random(seed)
+    rig = Rig(cfg, Speller(cfg.scribe, cache), FakeScribe("okay"))
+    right = 0
+    words = ["kya", "kar", "raha", "hai", "yaar", "i", "think", "we", "should", "meet", "tomorrow"]
+    for n, word in enumerate(words * 2):
+        for char in word:
+            x, y = layout.PAD[char]
+            at = x + rng.gauss(0, 0.35), y + rng.gauss(0, 0.6)
+            key = layout.tap_at(at) or char
+            rig.now += 1
+            rig.w.tap(c.KeyTap(key, at, finger_of(char)))
+            rig.w.flush()
+        box, gold = rig.touch.box, rig.composed
+        assert rig.strip.options[0] == gold
+        right += gold.lower() == word
+        assert rig.play("_") == box + gold + " "
+        if n % 3 == 0:
+            assert rig.type("|") == box + rig.strip.options[1] + " "
+        elif n % 3 == 1:
+            assert rig.type("<") == box and rig.type("<") == box
+        else:
+            assert rig.draw() == box + gold + " okay "
+    assert right > 14
+
+
+def test_thumbs_have_no_letters():
+    assert all(COLUMNS[f] == "" for f in THUMBS)

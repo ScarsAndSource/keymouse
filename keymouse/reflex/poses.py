@@ -5,7 +5,7 @@ distances only, so they work at any angle and size. `p` is the 21 image points w
 frame heights, see flat(). Lengths come out in palm lengths.
 """
 
-from math import dist, inf
+from math import atan2, dist, hypot, inf, pi
 from typing import NamedTuple
 
 import numpy as np
@@ -14,6 +14,7 @@ from keymouse.contracts import HandFrame, Pose
 
 STRETCH = 1.15  # a finger is out when its tip is this much further from the wrist than its joint
 FORWARD = 0.5  # what a fingertip coming towards the camera adds to a dip, next to going down
+THUMB_IN, THUMB_FORWARD = 0.5, 0.3  # the same for a thumb, and what going sideways adds
 THUMB_ABOVE = 0.2  # palm lengths by which a raised thumb tops the rest of the hand
 
 PALM = (0, 5, 9, 13, 17)  # wrist and knuckles: what the fingers cannot move
@@ -99,6 +100,54 @@ def reach(w, tip: int) -> float:
     """How far a fingertip is from the wrist, next to its knuckle: 0.7 in a fist, 1.8 straight."""
     knuckle = dist(w[tip - 3], w[0])
     return dist(w[tip], w[0]) / knuckle if knuckle > 0 else 0.0
+
+
+def is_left(p) -> bool:
+    """A left hand, palm to the camera: its thumb points to the user's right."""
+    return p[2][0] + p[5][0] > p[17][0] + p[13][0]
+
+
+def openness(w) -> float:
+    """How much all fingers are out to type, and not the index finger alone or two to draw.
+
+    The two fingers that are out least decide, so one that taps changes little. A hand that points
+    is often far from closed, but then its index finger is out further than they are.
+    """
+    index, *others = (reach(w, tip) for tip in (8, 12, 16, 20))
+    least = (sum(others) - max(others)) / 2
+    return least - max(0.0, index - least - 0.05)
+
+
+def bends(w, left: bool) -> tuple[float, ...]:
+    """How far the four fingers are bent at the knuckle, to their tip: radians out of the palm.
+
+    lift() sees little of a tap when a finger that points at the camera hangs down already. This is
+    the same at any tilt, but it has more of the noise of the world points. left: a left hand.
+    """
+    (x0, y0, z0), a, b = w[0], w[5], w[17]
+    ux, uy, uz = (a[0] + b[0]) / 2 - x0, (a[1] + b[1]) / 2 - y0, (a[2] + b[2]) / 2 - z0
+    sx, sy, sz = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    if not left:
+        sx, sy, sz = -sx, -sy, -sz
+    nx, ny, nz = uy * sz - uz * sy, uz * sx - ux * sz, ux * sy - uy * sx  # out of the palm
+    long, wide = hypot(ux, uy, uz) or 1.0, hypot(nx, ny, nz) or 1.0
+    out = []
+    for tip in (8, 12, 16, 20):
+        (x, y, z), (kx, ky, kz) = w[tip], w[tip - 3]
+        x, y, z = x - kx, y - ky, z - kz
+        bent = atan2((x * nx + y * ny + z * nz) / wide, (x * ux + y * uy + z * uz) / long)
+        out.append(bent + 2 * pi if bent < -pi / 2 else bent)
+    return tuple(out)
+
+
+def thumb_height(p, w) -> float:
+    """What lift() is to a finger: tapping, a thumb goes down, in under the hand and forward."""
+    palm, deep = size(p), dist(w[0], w[9])
+    if palm <= 0 or deep <= 0:
+        return 0.0
+    away = abs(p[4][0] - p[17][0]) - abs(p[5][0] - p[17][0])
+    down = p[4][1] - p[5][1]
+    return (THUMB_IN * away - down) / palm - THUMB_FORWARD * (w[5][2] - w[4][2]) / deep
 
 
 def hooked(w) -> bool:

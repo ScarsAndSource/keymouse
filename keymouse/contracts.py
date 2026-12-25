@@ -87,10 +87,16 @@ class ModeChanged:
 
 @dataclass(frozen=True, slots=True)
 class KeyTap:
-    """The index finger tapped a key. One tap, one of these."""
+    """A finger tapped a key. One tap, one of these.
+
+    A pointing index finger means exactly the key it was on. With open hands all fingers type, as on
+    a real keyboard: then `finger` says which one it was, `key` is only the nearest guess, and the
+    word is worked out from all taps together.
+    """
 
     key: str  # a name from layout.PAD or layout.SLOTS
     at: tuple[float, float] | None = None  # where the finger aimed, key widths; None: its centre
+    finger: int | None = None  # 0..9, left little to right little finger; None: it was pointing
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,14 +106,14 @@ class FindBox:
     near: tuple[float, float] | None  # physical pixels, None before the cursor ever moved
 
 
-# Parked until writing in the air comes back: only typist, scribe and oracle know these three.
-
-
 @dataclass(frozen=True, slots=True)
 class StrokeDone:
-    """A sweep over the keyboard has ended. A tap is just a very short stroke."""
+    """Two fingers held together have drawn a line through the letters of a word, and parted."""
 
     stroke: Stroke
+
+
+# Parked with the old typist and the oracle: only they know these two.
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +126,17 @@ class Accept:
     """Thumbs up: take the suggestion."""
 
 
-Event = MoveTo | Click | Scroll | ModeChanged | KeyTap | FindBox
+Event = MoveTo | Click | Scroll | ModeChanged | KeyTap | StrokeDone | FindBox
+
+
+@dataclass(frozen=True, slots=True)
+class Tip:
+    """One fingertip of an open hand over the keyboard."""
+
+    at: tuple[float, float]  # key widths
+    key: str | None  # what a tap of it would mean, taken literally
+    finger: int  # see KeyTap
+    down: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,10 +144,12 @@ class Finger:
     """The second hand at the keyboard. It types and does nothing else."""
 
     hand: np.ndarray  # (21, 3) image points
-    pen: tuple[float, float]  # key widths
+    pen: tuple[float, float] | None  # key widths, None for an open hand
     key: str | None = None
     squeeze: float = 0.0
     down: bool = False
+    tips: tuple[Tip, ...] = ()  # all fingers, when the hand is open to type with all of them
+    stroke: np.ndarray | None = None  # (n, 2) key widths, the line drawn so far
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +174,7 @@ class HudFrame:
     stroke: np.ndarray | None = None  # (n, 2) key widths, the sweep so far
     parked: bool = False  # clutch: index curled, cursor deliberately still
     other: Finger | None = None  # TYPE mode only
+    tips: tuple[Tip, ...] = ()  # TYPE mode, open hand: see Finger.tips
 
 
 # --------------------------------------------------------------------------
@@ -184,6 +203,24 @@ class Words:
 
     options: tuple[str, ...] = ()  # up to three
     chosen: int | None = None  # this one will be typed when you tap space; None: what you tapped
+
+
+@dataclass(frozen=True, slots=True)
+class Composing:
+    """The word that open hands are typing. Nothing of it is in the text before a space. "" ends it.
+
+    The strip (Words) shows the same word as chosen, next to the others it could be.
+    """
+
+    word: str
+
+
+@dataclass(frozen=True, slots=True)
+class Drawn:
+    """A word was drawn and typed. The strip offers the others it could be."""
+
+    word: str
+    path: np.ndarray  # (n, 2) key widths
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +304,8 @@ Cue = (
     WordResolved
     | KeyTapped
     | Words
+    | Composing
+    | Drawn
     | Corrected
     | WordDeleted
     | OrbHint

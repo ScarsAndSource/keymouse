@@ -18,7 +18,7 @@ from keymouse.config import Config
 from keymouse.eyes.camera import now_ms
 from keymouse.halo.card import Card
 from keymouse.halo.effects import Bloom, Comet, Resolve, Sigil, Sparks
-from keymouse.halo.hand import INDEX, Edge, Ghost, Outline, Pulse, Push, Ring, Second
+from keymouse.halo.hand import INDEX, Edge, Ghost, Outline, Pulse, Push, Ring, Second, Tips
 from keymouse.halo.keys import Keyboard, Murmur, Orbs, Strip, Undo, Whisper
 from keymouse.halo.scene import Scene
 from keymouse.halo.sound import Chimes
@@ -130,12 +130,13 @@ class Halo(QWidget):
         self._ring = Ring(dpr)
         self._second = Second(*looks)
         self._push, self._edge = Push(), Edge((w, h), dpr)
+        self._tips = Tips(dpr)
         self._missed = False  # no hand in the last camera frame
         self._keys = Keyboard(self.board, dpr)
         self._strip = Strip(self.board, dpr)
         self._undo: Undo | None = None
         self._card: Card | None = None
-        self._comet = Comet(self.board, dpr)
+        self._comet, self._comet2 = Comet(self.board, dpr), Comet(self.board, dpr)  # a hand each
         self._whisper = Whisper(self.board, dpr)
         self._orbs: Orbs | None = None
         self._leaving: list[Orbs] = []
@@ -160,7 +161,10 @@ class Halo(QWidget):
         if changed:
             self._change_mode(frame.mode, now)
         if frame.mode is c.Mode.TYPE:
-            self._second.read(frame.other, self.board, now)
+            other = frame.other
+            open_hand = other is not None and other.tips  # its fingertips say enough
+            self._second.read(None if open_hand else other, self.board, now)
+            self._tips.read((*frame.tips, *(other.tips if other else ())), self.board, now)
         # A single frame without the hand is a slip of the tracker, nothing to see.
         slip = frame.hand is None and frame.mode is not c.Mode.ASLEEP and not self._missed
         self._missed = frame.hand is None
@@ -181,8 +185,11 @@ class Halo(QWidget):
         self._keys.show(new is c.Mode.TYPE, self._ghost.palm(now), now)
         if old is c.Mode.TYPE:
             self._comet.spend()
+            self._comet2.spend()
             self._keys.cool()
             self._second.leave(now)
+            self._tips.leave(now)
+            self._strip.compose(False)
             self._strip.say((), None, now)
             if self._undo:
                 self._undo.leave(now)
@@ -229,6 +236,8 @@ class Halo(QWidget):
         self._key = f.key if typing else None
         if typing:
             self._keys.sweep(self._comet.feed(f.stroke, now), now)
+            drawn = self._comet2.feed(f.other.stroke if f.other else None, now)
+            self._keys.sweep(drawn, now)
             if self._orbs:
                 self._orbs.approach(f.pen, now)
 
@@ -239,6 +248,8 @@ class Halo(QWidget):
             spot = f.cursor[0] / self._dpr, f.cursor[1] / self._dpr
         elif f.mode is c.Mode.TYPE and f.pen is not None:
             spot = self.board.to_screen(f.pen)
+        elif f.mode is c.Mode.TYPE:  # an open hand: its fingertips say enough
+            pass
         elif hand is not None:  # nothing is pointed at yet: where the cursor would start
             x, y = hand[INDEX, :2]
             (left, right), (top, bottom) = self._reach.x, self._reach.y
@@ -292,6 +303,16 @@ class Halo(QWidget):
                 self._chimes.play("tap")
             case c.Words(options, chosen):
                 self._strip.say(options, chosen, now)
+            case c.Composing(word):
+                self._strip.compose(bool(word))
+            case c.Drawn(word, path):
+                self._comet.spend()
+                self._comet2.spend()
+                self._keys.understood(word.lower(), now)
+                if (trail := self._on_screen(path)) is not None:
+                    letters = self._strip.outline(word, Resolve.N)
+                    self._passing.append(Resolve(trail, letters, dpr, now))
+                self._chimes.play("word")
             case c.Corrected(old, _):
                 key = self._keys.lit(layout.DELETE)
                 self._undo = Undo(self.board, self.width(), old, key, dpr, now)
@@ -358,7 +379,7 @@ class Halo(QWidget):
     def _hang(self, top: bool) -> None:
         board = self._board_at(top)
         if board != self.board:
-            self.board = self._comet.board = self._whisper.board = board
+            self.board = self._comet.board = self._comet2.board = self._whisper.board = board
             self._keys.move(board)
             self._strip.move(board)
 
@@ -423,7 +444,7 @@ class Halo(QWidget):
 
     def _moving(self, now: float) -> bool:
         parts = [self._ghost, self._ring, self._second, self._keys, self._strip]
-        parts += [self._comet, self._whisper, self._push, self._edge]
+        parts += [self._comet, self._comet2, self._whisper, self._push, self._edge, self._tips]
         if self._orbs:
             parts.append(self._orbs)
         return (
@@ -448,7 +469,8 @@ class Halo(QWidget):
         typing = self._mode is c.Mode.TYPE
         pen = self._ring.at(now) if typing else None
         rings = [p for p in (pen, self._second.pen(now)) if typing and p is not None]
-        on = {self._key, self._second.key}
+        rings += self._tips.pens(now) if typing else []
+        on = {self._key, self._second.key, *self._tips.keys}
         gold = 0.5 * self._strip.gold(now)  # the space bar shines along with the word it will type
         if self._card:
             self._card.draw(scene, now)
@@ -466,6 +488,8 @@ class Halo(QWidget):
         self._second.draw(scene, now)
         self._ghost.draw(scene, now)
         self._comet.draw(scene, now, pen)
+        self._comet2.draw(scene, now, self._second.pen(now))
+        self._tips.draw(scene, now)
         for effect in self._passing:
             effect.draw(scene, now)
         self._ring.draw(scene, now, palm)

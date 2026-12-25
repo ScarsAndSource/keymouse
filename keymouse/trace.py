@@ -1,7 +1,7 @@
 """What the camera saw of your hands, as 21 points a frame, and what the app made of it.
 
 Only with --trace, for finding out why a gesture misfired on a real hand. It holds no picture, and
-it does not say which keys you typed. Someone who replays your finger over the keyboard could work
+it does not say which keys you typed. Someone who replays your fingers over the keyboard could work
 that out, though, so treat the file like the text itself.
 
 The file: t_ms, image and world, other_image and other_world (the second hand), latency_ms, mode,
@@ -84,8 +84,12 @@ def _stack(hands, which: str) -> np.ndarray:
 
 
 def _tap(tap: KeyTap, hud: HudFrame) -> str:
-    """Which hand it was, but not which key."""
+    """Which finger or which hand it was, but not which key."""
+    if tap.finger is not None:
+        return f"KeyTap finger {tap.finger}"
     other = hud.other
+    if other is not None and other.pen is None:  # that hand is open
+        return "KeyTap"
     if other is None:
         return "KeyTap"
     if hud.pen is None or (hud.key == tap.key) < (other.key == tap.key):

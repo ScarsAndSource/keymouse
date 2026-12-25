@@ -1,16 +1,19 @@
 """Typing: two writers over the keyboard, fed by puppets that behave like people."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from keymouse import config, layout
-from keymouse.contracts import Pose
+from keymouse.contracts import KeyTap, Pose, Stroke, StrokeDone
 from keymouse.reflex import poses
 from keymouse.reflex.keyboard import Keyboard
 from keymouse.reflex.reach import PALM, keyboard_box
 from keymouse.tools import puppet
 
 CFG = config.load(config.Path("no such file"))
+INDEX_ONLY = replace(CFG, typing=replace(CFG.typing, all_fingers=False))
 PITCH = layout.Board.for_screen(1600, 900, CFG.halo.keyboard_scale).pitch
 FRAME = 33
 TURN = 0.66  # halfway from pointing to an open hand: the pose is read anew in every frame
@@ -24,8 +27,8 @@ def ease(u):
 class Desk:
     """One or two hands over a keyboard. A hand is given by its pen, in key widths."""
 
-    def __init__(self, pose=Pose.POINT, size=PALM, noise=0.012, dt=FRAME, **hand):
-        self.k = Keyboard(CFG, PITCH)
+    def __init__(self, pose=Pose.POINT, size=PALM, noise=0.012, dt=FRAME, cfg=CFG, **hand):
+        self.k = Keyboard(cfg, PITCH)
         self.t, self.dt = 1000, dt
         self.hand = dict(pose=pose, size=size, **hand)
         self.tremor = [puppet.Tremor(noise, seed=s) for s in (1, 2)]
@@ -103,7 +106,7 @@ WORDS = "thequickbrownfox"
 
 @pytest.mark.parametrize("pose, drag", [(Pose.POINT, 0.2), (Pose.PALM, 0.5), (Pose.THREE, 0.4)])
 def test_a_finger_types_whatever_the_others_do(pose, drag):
-    assert type_out(WORDS, Desk(pose, drag=drag), gap=450).keys == list(WORDS)
+    assert type_out(WORDS, Desk(pose, drag=drag, cfg=INDEX_ONLY), gap=450).keys == list(WORDS)
 
 
 def test_the_pose_may_flicker_while_typing():
@@ -121,7 +124,7 @@ def test_the_pose_may_flicker_while_typing():
 
 @pytest.mark.parametrize("pose", [Pose.POINT, Pose.PALM])
 def test_quick_taps_with_a_travelling_hand_and_a_finger_that_never_comes_all_the_way_up(pose):
-    desk = type_out(WORDS, Desk(pose, drag=0.3), gap=250, back=0.65, late=0.5)
+    desk = type_out(WORDS, Desk(pose, drag=0.3, cfg=INDEX_ONLY), gap=250, back=0.65, late=0.5)
     assert desk.keys == list(WORDS)
 
 
@@ -199,9 +202,10 @@ NODS = dict(drag=(1.0, 0.95, 0.9), pose=Pose.PALM)
         "leave",
     ],
 )
-def test_other_movements_type_nothing(move):
+@pytest.mark.parametrize("cfg", [CFG, INDEX_ONLY], ids=["all fingers", "index"])
+def test_other_movements_type_nothing(move, cfg):
     for noise in (0.0, 0.012):
-        desk = Desk(noise=noise)
+        desk = Desk(noise=noise, cfg=cfg)
         desk.rest(G)
         desk.play(move, ms=1200)
         assert desk.keys == [], noise
@@ -301,3 +305,35 @@ def test_a_fist_is_not_measured():
     desk = Desk(noise=0.0)
     desk.rest(G, pose=Pose.FIST, size=0.35)
     assert desk.k.box == keyboard_box(CFG)
+
+
+def drawing_beside_a_typist(typed_ms):
+    """One hand draws a line; the other one tapped that long before it ended, or never."""
+    keyboard = Keyboard(CFG, 80.0)
+    one, two = keyboard._writers
+    line = StrokeDone(Stroke(7, np.array([(0.0, 1.0), (3.0, 1.0)])))
+    if typed_ms is not None:
+        assert keyboard._meant(1000, [(two, [(900, KeyTap("j"))])])
+    return keyboard._meant(1000 + (typed_ms or 5000), [(one, [(1200, line)]), (two, [])])
+
+
+def test_a_resting_hand_draws_nothing_while_the_other_one_types():
+    assert drawing_beside_a_typist(400) == []
+    [(_, drawn)] = drawing_beside_a_typist(None)
+    assert drawn.stroke.seq == 1 and len(drawn.stroke.points) == 2
+    assert len(drawing_beside_a_typist(4000)) == 1
+
+
+def test_a_hand_that_taps_draws_only_clear_lines():
+    for reach, taps_before_ms, kept in (
+        (1.0, 500, 0),
+        (2.0, 500, 1),
+        (1.0, 6000, 1),
+        (1.0, None, 1),
+    ):
+        keyboard = Keyboard(CFG, 80.0)
+        one = keyboard._writers[0]
+        if taps_before_ms:
+            keyboard._meant(10_000 - taps_before_ms, [(one, [(0, KeyTap("j"))])])
+        line = StrokeDone(Stroke(1, np.array([(0.0, 1.0), (reach, 1.0)])))
+        assert len(keyboard._meant(10_000, [(one, [(9_000, line)])])) == kept

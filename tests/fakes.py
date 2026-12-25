@@ -2,6 +2,8 @@
 
 import math
 
+from keymouse.contracts import Candidate
+from keymouse.layout import KEYS
 from keymouse.scribe.speller import Guess
 
 
@@ -110,13 +112,27 @@ class FakeSpeller:
     def __init__(self, fixes=None, words=("hello", "the", "then", "a", "cat")):
         self.fixes = {"teh": "the", "helo": "hello", "recieve": "receive", **(fixes or {})}
         self.words = set(words)
-        self.asked = []
+        self.asked, self.composed = [], []
 
     def learn(self, *words):
         self.words.update(words)
 
     def known(self, word):
         return word in self.words
+
+    def compose(self, taps):
+        """Taps mean the keys they are nearest to, or a word that is as long and starts alike."""
+        w = "".join(t.letter or min(KEYS, key=lambda k: math.dist(KEYS[k], t.at)) for t in taps)
+        self.composed.append(w)
+        if not w:
+            return Guess()
+        alike = sorted(x for x in self.words if len(x) == len(w) and x[0] == w[0] and x != w)
+        best = self.fixes.get(w)
+        options = tuple(dict.fromkeys(([best] if best else []) + [w] + alike))[:3]
+        return Guess(options, options[0], 1.0, options[0] in self.words)
+
+    def prior(self, words):
+        return [0.0 for _ in words]
 
     def guess(self, typed, at):
         assert len(at) == len(typed) or "'" in typed
@@ -126,3 +142,19 @@ class FakeSpeller:
         more = tuple(sorted(x for x in self.words if x.startswith(w) and x != w))
         options = (() if w in self.words else (typed,)) + ((best,) if best else ()) + more
         return Guess(options[:3], best, 9.0 if best else -math.inf, w in self.words)
+
+
+class FakeScribe:
+    """Reads the word that a test has put in, whatever the line."""
+
+    def __init__(self, *words):
+        self.words, self.asked, self.learned = words, 0, []
+
+    def learn(self, *words):
+        self.learned += words
+
+    def decode(self, points, k=5, prior=None):
+        self.asked += 1
+        if prior:
+            assert len(prior(self.words)) == len(self.words)
+        return [Candidate(w, -float(i)) for i, w in enumerate(self.words[:k])]

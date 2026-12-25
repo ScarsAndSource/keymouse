@@ -47,6 +47,8 @@ class TapCfg:
 @dataclass(frozen=True, slots=True)
 class Typing:
     two_hands: bool
+    all_fingers: bool
+    draw: bool
     widen: float
 
 
