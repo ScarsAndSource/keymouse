@@ -24,10 +24,22 @@ def test_a_healthy_run_passes():
     assert "PASS" in str(report) and "light" not in str(report)
 
 
-def test_half_the_rate_fails_and_blames_the_light():
-    report = summarize(run(200, step_ms=66), 30)
+def test_the_real_rate_is_printed_and_half_of_it_blames_the_light():
+    report = summarize(run(200, step_ms=64), 30)
     assert report.verdict == "FAIL"
-    assert "light" in str(report)
+    assert "15.6 frames per second, one every 64 ms (asked for: 30)" in str(report)
+    assert "under 25" in str(report) and "light" in str(report)
+    assert "steady_fps" in str(summarize(run(200, step_ms=64), 30, steady=False))
+
+
+def test_the_hint_begins_under_25_fps():
+    assert "under 25" not in str(summarize(run(200, step_ms=39), 30))
+    assert "under 25" in str(summarize(run(200, step_ms=41), 30))
+
+
+def test_a_slow_computer_is_not_blamed_on_the_light():
+    text = str(summarize(run(200, step_ms=60, latency_ms=65), 30))
+    assert "close other programs" in text and "light" not in text
 
 
 def test_slow_tail_fails():
@@ -85,7 +97,7 @@ def test_drawing_survives_points_outside_the_picture():
 
 
 def test_main_end_to_end_without_a_camera_or_a_screen(monkeypatch, capsys, tmp_path):
-    closed, shown = [], []
+    closed, shown, wanted = [], [], []
 
     class FakeCamera:
         def __init__(self, cfg):
@@ -97,7 +109,8 @@ def test_main_end_to_end_without_a_camera_or_a_screen(monkeypatch, capsys, tmp_p
         def close(self):
             closed.append(True)
 
-    def fake_watch(camera, cfg, asleep, stop):
+    def fake_watch(camera, cfg, asleep, stop, both):
+        wanted.append(both())
         for look in run(300):
             camera.latest(0.25)
             yield look
@@ -115,5 +128,7 @@ def test_main_end_to_end_without_a_camera_or_a_screen(monkeypatch, capsys, tmp_p
     assert (shown[0][0, 0] == 0).all()  # black: no camera picture unless asked for
     assert main(["--seconds", "2", "--video"]) == 0
     assert (shown[-1][0, 0] == 40).all()
-    assert closed == [True] * 3
+    assert main(["--seconds", "2", "--both"]) == 0
+    assert wanted == [False, False, False, True]
+    assert closed == [True] * 4
     assert list(tmp_path.iterdir()) == []

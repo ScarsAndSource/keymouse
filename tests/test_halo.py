@@ -13,7 +13,8 @@ from keymouse import config, layout
 from keymouse import contracts as c
 from keymouse.halo import theme
 from keymouse.halo.keys import Orbs, fit
-from keymouse.halo.overlay import Halo, Scene
+from keymouse.halo.overlay import Halo
+from keymouse.halo.scene import Scene
 from keymouse.tools import puppet
 
 SIZE = (1280, 720)
@@ -315,14 +316,20 @@ def test_letters_are_legible_on_white_and_on_black(rig):
 # -- motion -----------------------------------------------------------------
 
 
-def test_the_ring_catches_up_within_a_frame_and_never_overshoots():
-    follow = theme.Follow()
+@pytest.mark.parametrize("fps", [30, 15])
+def test_the_ring_catches_up_within_a_frame_and_never_overshoots(fps):
+    follow, every = theme.Follow(), 1000 / fps
     follow.aim((0, 0), 0)
-    follow.aim((300, 0), 100)
-    seen = [follow.at(100 + t)[0] for t in np.arange(0, 60, 2.0)]
-    assert seen[0] >= 150 and seen[8] > 270  # half at once, the rest by the next draw
-    assert all(b >= a for a, b in zip(seen, seen[1:], strict=False)) and seen[-1] <= 300
-    assert not follow.moving(200)
+    for i in range(1, 30):
+        follow.aim((300 * i, 0), i * every)
+    start = 29 * every
+    draws = [follow.at(start + k * 1000 / 60)[0] for k in range(60 // fps)]
+    steps = np.diff([300 * 28, *draws])
+    assert draws[-1] == pytest.approx(300 * 29, abs=6), "there before the next frame"
+    assert steps.min() > 0.8 * steps.max(), "in even steps"
+    after = [follow.at(start + t)[0] for t in np.arange(0, 200, 2.0)]
+    assert all(b >= a for a, b in zip(after, after[1:], strict=False)) and after[-1] <= 300 * 29
+    assert not follow.moving(start + 200)
 
 
 def test_ring_sits_on_the_physical_cursor(qt, cfg):
@@ -561,3 +568,82 @@ def test_a_right_click_sends_out_a_second_ring_a_moment_later(cfg, qt):
     assert right[:3] == left[:3]  # up to 66 ms: the same single ring
     assert right[5] > left[5]
     assert right[-1] == left[-1]  # and nothing stays behind
+
+
+# -- the second hand, the strip and the card ----------------------------------
+
+
+def second(pen=(1.0, 1.0), **k):
+    return c.Finger(hand(left=True), pen, layout.tap_at(pen), **k)
+
+
+def near(rig, at, r=60):
+    """What is drawn around a point of the keyboard."""
+    x, y = (round(v * rig.dpr) for v in rig.halo.board.to_screen(at))
+    return rig.pixels()[max(0, y - r) : y + r, max(0, x - r) : x + r]
+
+
+def test_a_second_hand_is_drawn_and_goes_away(rig):
+    rig.play(1500, **typing(pen=(8.0, 1.0)))
+    alone = near(rig, (1.0, 1.0)).copy()
+    rig.play(600, **typing(pen=(8.0, 1.0), other=second()))
+    assert np.abs(near(rig, (1.0, 1.0)) - alone).max() > 60
+    rig.play(1500, **typing(pen=(8.0, 1.0)))
+    assert np.abs(near(rig, (1.0, 1.0)) - alone).max() < 12
+
+
+def test_a_broken_second_hand_is_not_drawn(rig):
+    bad = c.Finger(np.full((21, 3), np.nan), (math.nan, 0.0))
+    rig.play(300, **typing(other=bad))
+    rig.pixels()
+    rig.play(300, **pointing())
+    assert rig.halo._second.key is None
+
+
+def test_the_strip_shows_words_and_clears(rig):
+    rig.play(1500, **typing(pen=(4.5, 3.0)))
+    slot = layout.SLOTS["slot2"]
+    empty = near(rig, slot, 20).copy()
+    rig.cue(c.Words(("teh", "the"), 1))
+    rig.play(400, **typing(pen=(4.5, 3.0)))
+    assert np.abs(near(rig, slot, 20) - empty).max() > 60
+    rig.cue(c.KeyTapped("slot2", slot), c.Words())
+    rig.play(2500, **typing(pen=(4.5, 3.0)))
+    assert np.abs(near(rig, slot, 20) - empty).max() < 12
+
+
+def test_everything_the_writer_says_can_be_drawn(rig):
+    rig.play(1500, **typing())
+    odd = ("w" * 24, "don't", "I")
+    rig.cue(c.Words(odd, 2), c.Corrected("w" * 24, "x"), c.KeyTapped("space", (4.5, 3.0)))
+    for name, at in layout.SLOTS.items():
+        rig.cue(c.KeyTapped(name, at))
+    for frame in (typing(pen=(1.5, -2.0), other=second((7.5, -2.0))), pointing(), typing()):
+        rig.play(200, **frame)
+        rig.pixels()
+
+
+def test_the_card_of_gestures_comes_and_goes(rig):
+    calm = rig.pixels().copy()
+    rig.halo.help()
+    rig.deliver()
+    rig.now += 500
+    assert (rig.pixels() != calm).any()
+    rig.halo.help()
+    rig.deliver()
+    rig.now += 600
+    assert (rig.pixels() == calm).all()
+    rig.halo.help(True)
+    rig.deliver()
+    rig.now += 60_000
+    assert (rig.pixels() == calm).all() and rig.halo._card is None, "it goes by itself"
+
+
+def test_the_card_never_covers_the_keys(rig):
+    rig.halo.help(True)
+    rig.deliver()
+    rig.play(900, **typing())
+    assert rig.halo._card is None
+    rig.halo.help()
+    rig.deliver()
+    assert rig.halo._card is None

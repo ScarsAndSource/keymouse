@@ -6,7 +6,8 @@ index = 0
 width = 640
 height = 480
 fps = 30
-idle_stride = 3          # asleep or no hand: look at every third frame
+idle_stride = 3          # asleep: look at every third frame
+steady_fps = true        # do not let the camera halve its frame rate in dim light
 
 [reach]                  # part of the frame that maps to the screen
 x = [0.2, 0.8]
@@ -17,6 +18,7 @@ min_cutoff = 0.8         # lower: steadier at rest
 beta = 0.005             # higher: less lag on fast moves
 steady_px = 8            # the cursor ignores movements smaller than this
 rewind_ms = 400          # a click may look this far back for the moment the fingers began to join
+glide_ms = 32            # the cursor glides from one camera frame to the next; 0 turns it off
 clutch_px = 240          # after a clutch, this much travel re-aligns hand and cursor
 
 [tap]                    # the index finger dips and comes back; lengths in palm lengths
@@ -24,6 +26,16 @@ press = 0.15             # how far the fingertip must dip
 rebound = 0.4            # share of the dip it must come back
 max_ms = 450             # slower than this and it was no tap
 gap_ms = 100             # pause after a tap in which nothing counts
+
+[typing]
+two_hands = true         # the index finger of either hand types
+widen = 1.35             # typing uses this much more of the picture sideways than [reach]: bigger keys
+
+[words]                  # all on this computer, and never in a password box
+suggest = true           # three words above the digits
+correct = true           # space or punctuation replaces a word that is clearly a slip
+margin = 2.5             # how much likelier the other word must be, as a power of e
+learn = true             # a correction you take back is never made again
 
 [join]                   # index and middle fingertip together; lengths in palm lengths
 close = 0.28             # nearer than this is joined

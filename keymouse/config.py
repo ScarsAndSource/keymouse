@@ -16,6 +16,7 @@ class Camera:
     height: int
     fps: int
     idle_stride: int
+    steady_fps: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,7 @@ class Pointer:
     beta: float
     steady_px: float
     rewind_ms: int
+    glide_ms: int
     clutch_px: float
 
 
@@ -39,6 +41,20 @@ class TapCfg:
     rebound: float
     max_ms: int
     gap_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class Typing:
+    two_hands: bool
+    widen: float
+
+
+@dataclass(frozen=True, slots=True)
+class WordsCfg:
+    suggest: bool
+    correct: bool
+    margin: float
+    learn: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +145,8 @@ class Config:
     reach: Reach
     pointer: Pointer
     tap: TapCfg
+    typing: Typing
+    words: WordsCfg
     join: Join
     scroll: ScrollCfg
     hold_ms: HoldMs
@@ -189,6 +207,8 @@ def from_dict(raw: dict) -> Config:
         raise ValueError("config: join.close must be below join.release")
     if not (cfg.tap.press > 0 and 0 < cfg.tap.rebound < 1):
         raise ValueError("config: tap.press must be positive and tap.rebound between 0 and 1")
+    if not 1 <= cfg.typing.widen <= 3:
+        raise ValueError("config: typing.widen must be between 1 and 3")
     for axis in (cfg.reach.x, cfg.reach.y):
         if not 0 <= axis[0] < axis[1] <= 1:
             raise ValueError("config: reach must be two rising numbers between 0 and 1")

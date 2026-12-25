@@ -26,6 +26,7 @@ def test_user_file_wins_key_by_key(tmp_path):
         "[pinch]\nclose = 0.2",
         '[join]\nframes = "2"',
         "[reach]\nx = [0.8, 0.2]",
+        "[typing]\nwiden = 0.5",
     ],
 )
 def test_mistakes_are_loud(tmp_path, text):
@@ -38,7 +39,7 @@ def test_mistakes_are_loud(tmp_path, text):
 def test_every_key_is_found_at_its_own_centre():
     for name, p in {**layout.KEYS, **layout.SPECIALS}.items():
         assert layout.key_at(p) == name
-    for name, p in layout.PAD.items():
+    for name, p in {**layout.PAD, **layout.SLOTS}.items():
         assert layout.tap_at(p) == name
 
 
@@ -53,12 +54,14 @@ def test_the_key_you_are_on_holds_on_a_little():
 def test_what_keys_type():
     assert [layout.typed(k, False) for k in ("a", "7", ",", layout.SPACE)] == ["a", "7", ",", " "]
     assert [layout.typed(k, True) for k in ("a", "2", ",", layout.SPACE)] == ["A", "@", "?", " "]
-    assert {layout.typed(k, False) for k in (layout.SHIFT, layout.ENTER, layout.DELETE)} == {None}
+    assert {
+        layout.typed(k, False) for k in (layout.SHIFT, layout.ENTER, layout.DELETE, *layout.SLOTS)
+    } == {None}
 
 
 def test_keys_and_orbs_fit_inside_the_reach():
     left, top, right, bottom = layout.REACH
-    for x, y in [*layout.KEYS.values(), *layout.PAD.values(), *layout.orb_centers(5)]:
+    for x, y in [*layout.PAD.values(), *layout.SLOTS.values(), *layout.orb_centers(5)]:
         assert left < x < right and top < y < bottom
 
 
@@ -73,7 +76,12 @@ def test_orbs():
 @pytest.mark.parametrize("top", [False, True])
 def test_board_fits_the_screen_and_round_trips(size, top):
     b = layout.Board.for_screen(*size, top=top)
-    x0, y0 = b.to_screen((-0.5, -1.5))
+    x0, y0 = b.to_screen((-0.5, -2.5))
     x1, y1 = b.to_screen((9.5, 3.5))
     assert x0 >= 0 and y0 >= 0 and x1 <= size[0] and y1 <= size[1]
     assert b.to_keys(b.to_screen((3.25, 1.5))) == pytest.approx((3.25, 1.5))
+
+
+def test_a_word_in_the_strip_is_easy_to_hit():
+    assert layout.tap_at((3.4, -2.0)) == "slot2" and layout.tap_at((2.4, -1.8)) == "slot1"
+    assert layout.tap_at((4.0, -1.1)) == "5"  # and the digits below it stay reachable

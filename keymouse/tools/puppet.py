@@ -1,4 +1,4 @@
-"""A synthetic right hand, upright, palm to the camera: the webcam's stand-in for tests.
+"""A synthetic hand, right or left, upright, palm to the camera: the webcam's stand-in for tests.
 
 Built in palm lengths (wrist to middle knuckle = 1) with y up and z away from the camera, by bending
 real joint chains, then converted to the image and world points the landmarker would report.
@@ -67,6 +67,8 @@ def hand(
     pitch: float = 0.0,
     jitter: float = 0.0,
     seed: int | None = None,
+    left: bool = False,
+    drag: float = 0.0,
 ) -> HandFrame:
     """`at`: where the tip of a straight, untapping index finger lands, whatever the pose.
 
@@ -75,12 +77,16 @@ def hand(
 
     join: 0 apart .. 1 touching, for Pose.TWO and THREE. tap: 0 up .. 1 down. size: the palm length
     as a fraction of the frame height. pitch: degrees the hand leans towards the camera. jitter: the
-    landmark noise (std, in palm lengths).
+    landmark noise (std, in palm lengths). left: the other hand, a mirror image. drag: the share of
+    a tap that the middle finger goes along with, about 0.1 to 0.3 on a real hand.
     """
-    points, still = _joints(pose, join, tap), _joints(Pose.POINT, 0.0, 0.0)
+    points, still = _joints(pose, join, tap, drag), _joints(Pose.POINT, 0.0, 0.0)
     if pose is Pose.THUMB_UP:  # the fist lies on its side
         x, y = points[:, 0].copy(), points[:, 1].copy()
         points[:, 0], points[:, 1] = y, -x
+    if left:
+        points[:, 0] *= -1
+        still[:, 0] *= -1
     lean = np.array(
         ((1, 0, 0), (0, cos(radians(pitch)), sin(radians(pitch))),
          (0, -sin(radians(pitch)), cos(radians(pitch))))
@@ -99,7 +105,7 @@ def hand(
     return HandFrame(t_ms, image.astype(np.float32), world.astype(np.float32))
 
 
-def _joints(pose: Pose, join: float, tap: float) -> np.ndarray:
+def _joints(pose: Pose, join: float, tap: float, drag: float = 0.0) -> np.ndarray:
     """All 21 points in palm lengths, wrist at the origin."""
     thumb, up = POSES[pose]
     points = np.zeros((21, 3))
@@ -108,6 +114,8 @@ def _joints(pose: Pose, join: float, tap: float) -> np.ndarray:
         flex = STRAIGHT if is_up else CURLED
         if first == 5:
             flex = flex + tap * TAPPING
+        elif first == 9:
+            flex = flex + drag * tap * TAPPING
         if first in JOINING.get(pose, ()):
             lean = APART[first] + join * (JOINED[first] - APART[first])
         points[first : first + 4] = _finger(knuckle, lean, bones, flex)

@@ -5,11 +5,12 @@ import threading
 import time
 
 import pytest
-from fakes import FakeTouch
+from fakes import FakeSpeller, FakeTouch
 
 from keymouse import app, layout
 from keymouse.contracts import Pose
 from keymouse.eyes.landmarker import Look
+from keymouse.reflex.keyboard import keyboard_box
 from keymouse.tools import puppet
 
 
@@ -24,15 +25,22 @@ class Closable:
         self.closed = True
 
 
+class Guard(Closable):
+    private, focus_token = False, 0
+
+    def refresh(self):
+        return False
+
+
 class Finder(Closable):
     def cancel(self):
         pass
 
 
-def performance(cfg, asleep, stop):
-    """Wake, bring the keys, tap h-e-l-l-o and enter, sleep, then quit from outside."""
+def performance(cfg, asleep, stop, both):
+    """Wake, bring the keys, tap h-e-l-o, space and enter, sleep, then quit from outside."""
     left, top, right, bottom = layout.REACH
-    (x0, x1), (y0, y1) = cfg.reach.x, cfg.reach.y
+    (x0, x1), (y0, y1) = keyboard_box(cfg).x, cfg.reach.y
 
     def key(p):
         u, v = (p[0] - left) / (right - left), (p[1] - top) / (bottom - top)
@@ -47,7 +55,7 @@ def performance(cfg, asleep, stop):
     script = [
         *[dict(pose=Pose.PALM)] * 25,
         *[dict(pose=Pose.SHAKA)] * 20,
-        *[hand for name in (*"hello", layout.ENTER) for hand in tap(name)],
+        *[hand for name in (*"helo", layout.SPACE, layout.ENTER) for hand in tap(name)],
         *[dict(pose=Pose.FIST)] * 40,
     ]
     for i, hand in enumerate(script):
@@ -64,6 +72,8 @@ def stage(monkeypatch):
     touch = FakeTouch()
     touch.armed = False
     monkeypatch.setattr(app, "Touch", lambda: touch)
+    monkeypatch.setattr(app, "Guard", Guard)
+    monkeypatch.setattr(app, "Speller", lambda *_: FakeSpeller())
     monkeypatch.setattr(app, "Finder", Finder)
     monkeypatch.setattr(app, "Ears", Closable)
     monkeypatch.setattr(app, "Hotkey", Closable)
@@ -83,10 +93,11 @@ def test_the_whole_show(stage, cfg, monkeypatch, home):
     monkeypatch.setattr(app, "watch", looks)
     home.mkdir()
     assert app.run(cfg) == 0
-    assert touch.sent == ["hello"]
+    assert touch.sent == ["hello "]
     assert not touch.armed and not touch.held
     assert Closable.made and all(c.closed for c in Closable.made)
-    assert not [t for t in threading.enumerate() if t.name == "vision"]
+    left = {t.name for t in threading.enumerate()}
+    assert not left & {"vision", "glide", "writer", "speller"}
 
 
 def test_the_first_steps_leave_out_voice_and_finder(stage, cfg, monkeypatch, home):
@@ -96,7 +107,7 @@ def test_the_first_steps_leave_out_voice_and_finder(stage, cfg, monkeypatch, hom
     timer.start()
     home.mkdir()
     assert app.run(cfg, step=1) == 0
-    assert len(Closable.made) == 3  # remote, kill switch, camera
+    assert len(Closable.made) == 4  # remote, kill switch, camera, guard
 
 
 def test_a_vision_crash_ends_the_app_with_an_error(stage, cfg, monkeypatch, home):

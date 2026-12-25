@@ -6,12 +6,18 @@ frame heights, see flat(). Lengths come out in palm lengths.
 """
 
 from math import dist, inf
+from typing import NamedTuple
 
-from keymouse.contracts import Pose
+import numpy as np
+
+from keymouse.contracts import HandFrame, Pose
 
 STRETCH = 1.15  # a finger is out when its tip is this much further from the wrist than its joint
 FORWARD = 0.5  # what a fingertip coming towards the camera adds to a dip, next to going down
 THUMB_ABOVE = 0.2  # palm lengths by which a raised thumb tops the rest of the hand
+
+PALM = (0, 5, 9, 13, 17)  # wrist and knuckles: what the fingers cannot move
+PALM_M = (0.01, 1.0)  # a palm length outside this is not a hand
 
 _TABLE = {  # thumb, index, middle, ring, little
     (1, 1, 1, 1, 1): Pose.PALM,
@@ -23,6 +29,32 @@ _TABLE = {  # thumb, index, middle, ring, little
     (0, 1, 1, 1, 0): Pose.THREE,
     (1, 1, 1, 1, 0): Pose.THREE,
 }
+
+
+class Hand(NamedTuple):
+    """One hand in one frame, read once for everybody."""
+
+    frame: HandFrame
+    w: list  # world points as nested lists: much faster than numpy here
+    p: list[tuple[float, float]]  # see flat()
+    pose: Pose
+    palm: tuple[float, float]  # its middle, in frame heights
+    size: float
+
+
+def read(hand: HandFrame | None, aspect: float) -> Hand | None:
+    """None unless it is a real hand."""
+    if hand is None or not (np.isfinite(hand.world).all() and np.isfinite(hand.image).all()):
+        return None
+    w = hand.world.tolist()
+    if not PALM_M[0] < dist(w[0], w[9]) < PALM_M[1] or np.ptp(hand.image[:, :2]) <= 0.01:
+        return None
+    p = flat(hand.image, aspect)
+    shown = pose(w)
+    if shown is Pose.THUMB_UP and not thumb_is_up(p):
+        shown = Pose.OTHER
+    palm = sum(p[i][0] for i in PALM) / 5, sum(p[i][1] for i in PALM) / 5
+    return Hand(hand, w, p, shown, palm, size(p))
 
 
 def flat(image, aspect: float) -> list[tuple[float, float]]:

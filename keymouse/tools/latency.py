@@ -1,6 +1,6 @@
 """Gate 1: how fast do your camera and this machine really turn a hand into 21 points?
 
-    python -m keymouse.tools.latency [--seconds 20] [--window] [--video]
+    python -m keymouse.tools.latency [--seconds 20] [--window] [--video] [--both]
 
 Run it with everything else you normally have open. Hold your hand in view: finding no hand is a
 different, cheaper job than tracking one. Nothing is ever saved.
@@ -23,7 +23,7 @@ from keymouse.eyes.landmarker import Look, watch
 
 GATE_FPS = 28.0
 GATE_P95_MS = 30.0
-DIM_FPS_RATIO = 0.7  # below this share of the nominal rate, suspect a long exposure
+LOW_FPS = 25.0  # below this a quick tap falls between two frames
 MIN_HAND_SHARE = 0.5  # fewer frames with a hand than this and the run proves nothing
 WARMUP_MS = 1000  # exposure settles, models load their caches
 NO_CAMERA_MS = 10_000
@@ -49,6 +49,7 @@ class Report:
     p95_ms: float
     hand_share: float
     nominal_fps: int
+    steady: bool = True  # [camera] steady_fps
 
     @property
     def verdict(self) -> str:
@@ -56,23 +57,30 @@ class Report:
             return "NO HAND"
         return "PASS" if self.fps >= GATE_FPS and self.p95_ms < GATE_P95_MS else "FAIL"
 
+    @property
+    def _advice(self) -> str:
+        if self.p50_ms > 1000 / LOW_FPS:
+            return "This computer cannot keep up: close other programs."
+        if not self.steady:
+            return "Set steady_fps = true under [camera], or put more light on your hand."
+        return "The camera is slow, often because of dim light: put more light on your hand."
+
     def __str__(self) -> str:
         lines = [
-            f"{self.fps:.1f} fps, latency p50 {self.p50_ms:.0f} ms, p95 {self.p95_ms:.0f} ms, "
+            f"{self.fps:.1f} frames per second, one every {1000 / self.fps:.0f} ms "
+            f"(asked for: {self.nominal_fps})",
+            f"latency p50 {self.p50_ms:.0f} ms, p95 {self.p95_ms:.0f} ms, "
             f"hand in view {self.hand_share:.0%} of the time",
             f"gate 1 ({GATE_FPS:.0f} fps, p95 under {GATE_P95_MS:.0f} ms): {self.verdict}",
         ]
         if self.verdict == "NO HAND":
             lines.append("Hold your hand in view for the whole run and try again.")
-        if self.fps < DIM_FPS_RATIO * self.nominal_fps:
-            lines.append(
-                f"The camera promised {self.nominal_fps} fps. In dim light it exposes longer and "
-                "the rate drops, often to half: put more light on your hand."
-            )
+        if self.fps < LOW_FPS:
+            lines.append(f"That is under {LOW_FPS:.0f}: quick taps will be missed. {self._advice}")
         return "\n".join(lines)
 
 
-def summarize(looks: Sequence[Look], nominal_fps: int) -> Report | None:
+def summarize(looks: Sequence[Look], nominal_fps: int, steady: bool = True) -> Report | None:
     """None when there are too few frames to say anything. Stalls count against the frame rate."""
     if not looks:
         return None
@@ -88,6 +96,7 @@ def summarize(looks: Sequence[Look], nominal_fps: int) -> Report | None:
         p95_ms=float(p95),
         hand_share=len(with_hand) / len(frames),
         nominal_fps=nominal_fps,
+        steady=steady,
     )
 
 
@@ -152,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--window", action="store_true", help="draw the 21 points on black")
     parser.add_argument("--video", action="store_true", help="draw them over the camera picture")
+    parser.add_argument("--both", action="store_true", help="two hands, as at the keyboard")
     args = parser.parse_args(argv)
     cfg = every_frame(config.load())
     camera = Camera(cfg.camera)
@@ -162,15 +172,16 @@ def main(argv: list[str] | None = None) -> int:
             canvas = cv2.flip(peek.frame, 1)
         else:
             canvas = np.zeros((cfg.camera.height, cfg.camera.width, 3), np.uint8)
-        if look.hand:
-            draw_hand(canvas, look.hand.image)
+        for hand in (look.hand, look.other):
+            if hand:
+                draw_hand(canvas, hand.image)
         if not math.isnan(look.latency_ms):
             text = f"{look.latency_ms:.0f} ms"
             cv2.putText(canvas, text, (16, 32), cv2.FONT_HERSHEY_DUPLEX, 0.7, AURUM, 1, cv2.LINE_AA)
         return show("KEYMOUSE latency", canvas)
 
     print(f"Measuring for {args.seconds:.0f} s. Hold your hand in view.")
-    looks = watch(peek, cfg, asleep=lambda: False, stop=threading.Event())
+    looks = watch(peek, cfg, asleep=lambda: False, stop=threading.Event(), both=lambda: args.both)
     try:
         draws = args.window or args.video
         seen = measure(looks, args.seconds, draw if draws else lambda look: True)
@@ -178,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         looks.close()
         camera.close()
         cv2.destroyAllWindows()
-    report = summarize(seen, cfg.camera.fps)
+    report = summarize(seen, cfg.camera.fps, cfg.camera.steady_fps)
     print(report or "Not enough frames. Is another app using the camera?")
     return 0 if report and report.verdict == "PASS" else 1
 

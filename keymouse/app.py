@@ -1,7 +1,10 @@
 """Wiring. Which thread runs what, and who is allowed to stop everything.
 
 camera thread   overwrites one slot with the newest frame
-vision thread   eyes -> reflex -> touch, one straight line, no queue: clicks and keys alike
+vision thread   eyes -> reflex -> touch, one straight line, no queue
+glide thread    moves the cursor evenly from one camera frame to the next
+writer thread   taps -> text, in order, corrected and with suggestions
+guard thread    watches the focus: another field? a password box?
 ears thread     "virtual keyboard", heard by a child process
 finder thread   looks for text boxes, never waited for
 main thread     Qt: draws the halo and nothing else
@@ -21,7 +24,7 @@ from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from keymouse import __version__, config, layout, remote
+from keymouse import __version__, config, remote
 from keymouse import contracts as c
 from keymouse.ears import Ears
 from keymouse.eyes.camera import Camera
@@ -29,11 +32,15 @@ from keymouse.eyes.landmarker import watch
 from keymouse.halo.overlay import Halo
 from keymouse.halo.theme import AURUM, FROST
 from keymouse.reflex.machine import Reflex
+from keymouse.scribe.speller import Speller
 from keymouse.timing import Timings
 from keymouse.touch.finder import Finder
+from keymouse.touch.glide import Glide
+from keymouse.touch.guard import Guard
 from keymouse.touch.hotkey import Hotkey
 from keymouse.touch.injector import Touch, parse_chord
 from keymouse.trace import Trace
+from keymouse.writer import Writer
 
 log = logging.getLogger("keymouse")
 
@@ -57,6 +64,8 @@ class Pilot:
         halo,
         timings,
         looks,
+        writer,
+        glide=None,
         on_crash=lambda: None,
         step=ALL_STEPS,
         trace=None,
@@ -64,6 +73,9 @@ class Pilot:
         """step: how much of the app is switched on, for trying it out piece by piece."""
         self.cfg, self.touch, self.halo = cfg, touch, halo
         self.timings, self._looks, self._on_crash = timings, looks, on_crash
+        self.writer = writer  # turns taps into text on its own thread
+        self._move_to = glide.to if glide else touch.move
+        self._hold_still = glide.stop if glide else lambda: None
         self.finder = None  # set by the app: pilot and finder need each other
         self._step, self._trace = step, trace
         self.stop = threading.Event()
@@ -71,7 +83,6 @@ class Pilot:
         self._commands: queue.SimpleQueue = queue.SimpleQueue()
         self._screen = halo.screen_px
         self._dark_since: int | None = None
-        self._shift = False
         self.reflex = Reflex(cfg, self._screen)
         self._thread = threading.Thread(target=self._run, name="vision", daemon=True)
 
@@ -89,9 +100,19 @@ class Pilot:
     def kill(self):
         """Works even if this thread is stuck: touch lets go first, reflex follows."""
         self._killed.set()
-        self.touch.kill()
+        self._let_go()
         if self.finder:
             self.finder.cancel()
+
+    def _let_go(self):
+        """Buttons up, cursor still, and whatever was still to be typed is void."""
+        self.touch.kill()
+        self._hold_still()
+        self.writer.reset()
+
+    def typing(self) -> bool:
+        """Is the second hand of any use now?"""
+        return self.reflex.mode is c.Mode.TYPE and self.cfg.typing.two_hands
 
     def command(self, name: str, reason: str = "remote"):
         """wake, sleep, show or hide (the keyboard)."""
@@ -101,7 +122,8 @@ class Pilot:
 
     def _run(self):
         try:
-            for look in self._looks(self.cfg, lambda: self.reflex.mode is c.Mode.ASLEEP, self.stop):
+            asleep = lambda: self.reflex.mode is c.Mode.ASLEEP  # noqa: E731
+            for look in self._looks(self.cfg, asleep, self.stop, self.typing):
                 self.see(look)
         except Exception:
             log.exception("vision stopped")
@@ -113,7 +135,7 @@ class Pilot:
         """One hand frame, all the way to the mouse."""
         t0 = time.perf_counter()
         self._outside_orders()
-        events, hud = self.reflex.update(look.t_ms, look.hand)
+        events, hud = self.reflex.update(look.t_ms, look.hand, look.other)
         self._dispatch(events)
         self.halo.push(hud)
         if self._trace:
@@ -158,10 +180,12 @@ class Pilot:
         for event in events:
             match event:
                 case c.MoveTo(x, y):
-                    touch.move(x, y)
-                case c.KeyTap(key) if self._step >= 2:
-                    self._key(key)
+                    self._move_to(x, y)
+                case c.KeyTap() if self._step >= 2:
+                    self.writer.tap(event)
                 case c.Click(x, y, button) if self._step >= 3:
+                    self._hold_still()  # or a late move would drag the cursor off the target
+                    self.writer.reset()  # the caret may be anywhere now
                     if touch.press(button, x, y):
                         self.halo.cue(c.Clicked(x, y, button))
                     touch.release(button, x, y)
@@ -171,32 +195,13 @@ class Pilot:
                     self.halo.cue(c.Notice("looking for a text box"))
                     self.finder.find(near)
                 case c.ModeChanged(old, new, _):
-                    self._shift = False
+                    self.writer.reset()
                     if new is c.Mode.ASLEEP:
-                        touch.kill()
+                        self._let_go()
                         if self.finder:
                             self.finder.cancel()
                     elif old is c.Mode.ASLEEP and not self._killed.is_set():
                         touch.arm()
-
-    def _key(self, key: str):
-        """One tap, one key. Nothing is remembered, looked up or corrected."""
-        touch, shift = self.touch, self._shift
-        self._shift = key == layout.SHIFT and not shift
-        if self._shift != shift:
-            self.halo.cue(c.Shifted(self._shift))
-        if key == layout.ENTER:
-            ok = touch.tap_key("enter")
-        elif key == layout.DELETE:
-            ok = touch.backspace(1)
-        elif char := layout.typed(key, shift):
-            ok = touch.type_text(char)
-        else:
-            ok = True
-        if ok:
-            self.halo.cue(c.KeyTapped(key, layout.PAD[key]))
-        elif touch.blocked:
-            self.halo.cue(c.Notice("Windows blocks typing into this window"))
 
 
 class _Bridge(QObject):
@@ -218,13 +223,14 @@ def tray_icon() -> QIcon:
     return QIcon(pix)
 
 
-def make_tray(pilot: Pilot, quit_app) -> QSystemTrayIcon:
+def make_tray(pilot: Pilot, halo, quit_app) -> QSystemTrayIcon:
     tray = QSystemTrayIcon(tray_icon())
     tray.setToolTip("KEYMOUSE: open palm wakes, fist sleeps")
     menu = QMenu()
     for text, run in (
         ("Wake", lambda: pilot.command("wake")),
         ("Sleep", pilot.kill),
+        ("Show gestures", halo.help),
         ("Settings folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(config.HOME))),
         ("Quit", quit_app),
     ):
@@ -297,12 +303,29 @@ def run(cfg: config.Config, step: int = ALL_STEPS, trace: Trace | None = None) -
         timings = Timings()
         camera = Camera(cfg.camera)
         closing.append(camera.close)
+        glide = Glide(touch.move, cfg.pointer.glide_ms) if cfg.pointer.glide_ms else None
+        if glide:
+            closing.append(glide.close)
+        guard = Guard(cfg.safety.password_poll_ms)
+        closing.append(guard.close)
+        writer = Writer(
+            cfg,
+            touch=touch,
+            guard=guard,
+            make_speller=lambda: Speller(cfg.scribe, config.HOME / "cache"),
+            cue=halo.cue,
+            timed=timings.add,
+        )
+        writer.start()
+        closing.append(writer.close)
         pilot = holder["pilot"] = Pilot(
             cfg,
             touch=touch,
             halo=halo,
             timings=timings,
             looks=lambda *args: watch(camera, *args),
+            writer=writer,
+            glide=glide,
             on_crash=lambda: bridge.quit.emit(1),
             step=step,
             trace=trace,
@@ -316,7 +339,7 @@ def run(cfg: config.Config, step: int = ALL_STEPS, trace: Trace | None = None) -
         closing.append(pilot.close)
 
         halo.show()
-        tray = make_tray(pilot, qt.quit)
+        tray = make_tray(pilot, halo, qt.quit)
         closing.append(tray.hide)
         signal.signal(signal.SIGINT, lambda *_: qt.quit())
         heartbeat = QTimer()  # lets Python notice Ctrl+C while Qt is idle
@@ -326,6 +349,8 @@ def run(cfg: config.Config, step: int = ALL_STEPS, trace: Trace | None = None) -
         kill_switch = cfg.safety.kill_switch.replace("+", " + ")
         log.info("ready, asleep. Hold up an open palm to wake. %s stops everything.", kill_switch)
         halo.cue(c.Notice(STEPS.get(step, "hold up an open palm")))
+        if step not in STEPS and not (config.HOME / "config.toml").exists():  # new here
+            halo.help(True)
         code = qt.exec()
         if stats := timings.summary():
             log.info("timings\n%s", stats)

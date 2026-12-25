@@ -6,175 +6,33 @@ and only the part of the screen that changed. Asleep and still means no paint ev
 
 import math
 from collections.abc import Callable
-from typing import NamedTuple
 
 import numpy as np
-from PySide6.QtCore import QLineF, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication, QPainter
 from PySide6.QtWidgets import QWidget
 
 from keymouse import contracts as c
 from keymouse import layout
 from keymouse.config import Config
 from keymouse.eyes.camera import now_ms
+from keymouse.halo.card import Card
 from keymouse.halo.effects import Bloom, Comet, Resolve, Sigil, Sparks
-from keymouse.halo.hand import INDEX, Ghost, Outline, Pulse, Ring
-from keymouse.halo.keys import Keyboard, Murmur, Orbs, Whisper
+from keymouse.halo.hand import INDEX, Ghost, Outline, Pulse, Ring, Second
+from keymouse.halo.keys import Keyboard, Murmur, Orbs, Strip, Undo, Whisper
+from keymouse.halo.scene import Scene
 from keymouse.halo.sound import Chimes
-from keymouse.halo.theme import AURUM, FROST, SCRIM, clamp
+from keymouse.halo.theme import AURUM, FROST, clamp
 
 GLIDE_MS = 70.0  # the hand travels instead of jumping when its anchor changes meaning
 
 
-class Mark(NamedTuple):
-    """One thing on screen. Equal looks in the same place are the same light: no repaint."""
-
-    x: float  # bounding box, device pixels
-    y: float
-    w: float
-    h: float
-    look: object  # a pixmap, or for pen work anything hashable that describes it
-    alpha: float
-    add: bool
-
-
-class Scene:
-    """One frame as a list of marks. Callers speak logical pixels."""
-
-    def __init__(self, dpr: float):
-        self.dpr = dpr
-        self.marks: list[Mark] = []
-        self._pen_work: dict[Mark, Callable[[QPainter], None]] = {}
-
-    def sprite(self, pix: QPixmap, x, y, alpha=1.0, scale=1.0, add=False, snap=False) -> None:
-        """Centred on (x, y). snap puts it exactly on the pixel grid, for text at rest."""
-        if alpha < 0.004:
-            return
-        w, h = pix.width() * scale, pix.height() * scale
-        left, top = x * self.dpr - w / 2, y * self.dpr - h / 2
-        if snap or add:  # soft light does not need sub-pixel positions
-            left, top = round(left), round(top)
-        else:
-            left, top = round(left * 8) / 8, round(top * 8) / 8
-        self.marks.append(Mark(left, top, w, h, pix, round(min(alpha, 1.0), 3), add))
-
-    def stamps(self, pixmaps: list[QPixmap], points: np.ndarray, alphas: np.ndarray) -> None:
-        """Many soft lights at once, added on top of everything."""
-        half = np.array([p.width() for p in pixmaps]) / 2  # lights are square
-        corners = np.rint(points * self.dpr - half[:, None]).tolist()
-        rows = zip(pixmaps, corners, np.round(alphas, 2).tolist(), half.tolist(), strict=True)
-        self.marks += [Mark(x, y, h * 2, h * 2, p, a, True) for p, (x, y), a, h in rows if a > 0]
-
-    def lines(self, ends, ink: QColor, width: float, alpha: float) -> None:
-        """Separate thin lines, one row (x0, y0, x1, y1) each."""
-        ends = np.round(np.asarray(ends, float).reshape(-1, 4) * self.dpr, 1)
-        if alpha >= 0.004 and len(ends):
-            self._pens(
-                ends.reshape(-1, 2),
-                ink,
-                width,
-                alpha,
-                lambda p: p.drawLines([QLineF(*e) for e in ends.tolist()]),
-            )
-
-    def thread(self, points, ink: QColor, width: float, alpha: float) -> None:
-        """One continuous thin line through (n, 2) points.
-
-        Its ends are cut flat, so that pieces can meet. No shade: trails run over the scrim.
-        """
-        points = np.round(np.asarray(points, float) * self.dpr, 1)
-        if alpha >= 0.004 and len(points) > 1:
-            self._pens(
-                points,
-                ink,
-                width,
-                alpha,
-                lambda p: p.drawPolyline(QPolygonF([QPointF(*q) for q in points.tolist()])),
-                bare=True,
-            )
-
-    def arcs(self, x, y, radius, arcs, ink: QColor, width: float, alpha: float) -> None:
-        """Pieces of one circle, each (start, span) in sixteenths of a degree."""
-        if alpha < 0.004 or radius <= 0:
-            return
-        x, y, r = (round(float(v) * self.dpr, 1) for v in (x, y, radius))
-        circle = QRectF(x - r, y - r, r * 2, r * 2)
-
-        def draw(p: QPainter) -> None:
-            for start, span in arcs:
-                p.drawArc(circle, start, span)
-
-        corners = np.array([(x - r, y - r), (x + r, y + r)])
-        self._pens(corners, ink, width, alpha, draw, tuple(arcs))
-
-    def _pens(self, points, ink: QColor, width: float, alpha: float, draw, more=(), bare=False):
-        """Pen work: first a wider pass of shade so that it shows on white, then the light.
-
-        points span the drawing; together with `more` they say everything draw() will do.
-        """
-        alpha, width = round(clamp(alpha), 3), round(width, 2)
-        light, shade = (ink, alpha, width), (SCRIM, 0.33 * alpha, width + 3)
-        passes = (light,) if bare else (shade, light)
-        cap = Qt.PenCapStyle.FlatCap if bare else Qt.PenCapStyle.RoundCap
-
-        def paint(p: QPainter) -> None:
-            for color, a, w in passes:
-                color = QColor(color)
-                color.setAlphaF(a)
-                solid, join = Qt.PenStyle.SolidLine, Qt.PenJoinStyle.RoundJoin
-                p.setPen(QPen(color, w * self.dpr, solid, cap, join))
-                draw(p)
-
-        pad = (width + 4) * self.dpr
-        (x0, y0), (x1, y1) = points.min(axis=0).tolist(), points.max(axis=0).tolist()
-        box = x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad
-        look = points.tobytes(), more, ink.rgba(), width
-        mark = Mark(*box, look, alpha, False)
-        self.marks.append(mark)
-        self._pen_work[mark] = paint
-
-    def changed(self, before: "Scene") -> QRect:
-        """The box around everything that differs, in device pixels."""
-        box = set(before.marks) ^ set(self.marks)
-        if not box:
-            return QRect()
-        left = math.floor(min(b[0] for b in box)) - 1
-        top = math.floor(min(b[1] for b in box)) - 1
-        right = math.ceil(max(b[0] + b[2] for b in box)) + 1
-        bottom = math.ceil(max(b[1] + b[3] for b in box)) + 1
-        return QRect(left, top, right - left, bottom - top)
-
-    def paint(self, p: QPainter, clip: QRect) -> None:
-        """Draw what touches clip (device pixels) with a painter fresh from Qt."""
-        p.scale(1 / self.dpr, 1 / self.dpr)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        over = QPainter.CompositionMode.CompositionMode_SourceOver
-        plus = QPainter.CompositionMode.CompositionMode_Plus
-        x0, y0, x1, y1 = clip.left(), clip.top(), clip.right() + 1, clip.bottom() + 1
-        adding = False
-        for mark in self.marks:
-            x, y, w, h, look, alpha, add = mark
-            if x >= x1 or y >= y1 or x + w <= x0 or y + h <= y0:
-                continue
-            if add != adding:
-                p.setCompositionMode(plus if add else over)
-                adding = add
-            pen_work = self._pen_work.get(mark) if type(look) is tuple else None
-            p.setOpacity(1.0 if pen_work else alpha)
-            if pen_work:
-                pen_work(p)
-            elif w == look.width():
-                p.drawPixmap(QPointF(x, y), look)
-            else:
-                p.drawPixmap(QRectF(x, y, w, h), look, QRectF(look.rect()))
-
-
 class Halo(QWidget):
-    """push(), cue(), blink() and screen_px are for any thread; everything else belongs to Qt's."""
+    """push(), cue(), help(), blink() and screen_px are for any thread, the rest is Qt's."""
 
     _pushed = Signal()
     _cued = Signal(object)
+    _helped = Signal(object)
     _blinked = Signal(int)
 
     def __init__(
@@ -208,6 +66,7 @@ class Halo(QWidget):
         queued = Qt.ConnectionType.QueuedConnection
         self._pushed.connect(self._take_frame, queued)
         self._cued.connect(self._take_cue, queued)
+        self._helped.connect(self._take_help, queued)
         self._blinked.connect(self._take_blink, queued)
         self._screen = None
         if stage:
@@ -226,6 +85,10 @@ class Halo(QWidget):
 
     def cue(self, cue: c.Cue) -> None:
         self._cued.emit(cue)
+
+    def help(self, on: bool | None = None) -> None:
+        """Show the card with all gestures, or put it away. None: whichever it is not now."""
+        self._helped.emit(on)
 
     def blink(self, ms: int) -> None:
         """Vanish for a moment, so that a screenshot shows the desktop and not us."""
@@ -260,9 +123,15 @@ class Halo(QWidget):
         self.screen_px = round(w * dpr), round(h * dpr)
         self.board = layout.Board.for_screen(w, h, self._cfg.halo.keyboard_scale)
         camera = self._cfg.camera
-        self._ghost = Ghost(self._cfg.halo.hand_px, camera.width / camera.height, dpr)
+        looks = self._cfg.halo.hand_px, camera.width / camera.height, dpr
+        self._ghost = Ghost(*looks)
         self._ring = Ring(dpr)
+        self._second = Second(*looks)
+        self._missed = False  # no hand in the last camera frame
         self._keys = Keyboard(self.board, dpr)
+        self._strip = Strip(self.board, dpr)
+        self._undo: Undo | None = None
+        self._card: Card | None = None
         self._comet = Comet(self.board, dpr)
         self._whisper = Whisper(self.board, dpr)
         self._orbs: Orbs | None = None
@@ -284,9 +153,16 @@ class Halo(QWidget):
         if frame is None:  # a newer frame already took this one's place
             return
         now = self._clock()
-        if frame.mode is not self._mode:
+        changed = frame.mode is not self._mode
+        if changed:
             self._change_mode(frame.mode, now)
-        self._read(frame, now)
+        if frame.mode is c.Mode.TYPE:
+            self._second.read(frame.other, self.board, now)
+        # A single frame without the hand is a slip of the tracker, nothing to see.
+        slip = frame.hand is None and frame.mode is not c.Mode.ASLEEP and not self._missed
+        self._missed = frame.hand is None
+        if changed or not slip:
+            self._read(frame, now)
         self._run(now)
 
     def _change_mode(self, new: c.Mode, now: float) -> None:
@@ -295,10 +171,18 @@ class Halo(QWidget):
         if new is c.Mode.TYPE:
             self._hang(self._next_top)
             self._next_top = False
+            if self._murmur:  # it may hang where the keyboard comes
+                self._murmur.at = self._quiet_place()
+            if self._card:
+                self._card.leave(now)
         self._keys.show(new is c.Mode.TYPE, self._ghost.palm(now), now)
         if old is c.Mode.TYPE:
             self._comet.spend()
             self._keys.cool()
+            self._second.leave(now)
+            self._strip.say((), None, now)
+            if self._undo:
+                self._undo.leave(now)
         if old is c.Mode.TYPE or new is c.Mode.ASLEEP:
             self._clear_orbs(now)
             self._whisper.say("", now)
@@ -370,11 +254,15 @@ class Halo(QWidget):
         self._run(now)
 
     def _say(self, text: str, now: float) -> None:
-        at = self.width() / 2, self.height() * 0.88
-        if self._mode is c.Mode.TYPE:
-            hangs_high = self.board != self._board_at(False)
-            at = self.board.to_screen((4.5, 4.6 if hangs_high else layout.SUGGEST_ROW - 0.5))
-        self._murmur = Murmur(text, at, self.width() * 0.8, self.board.pitch, self._dpr, now)
+        room, pitch = self.width() * 0.8, self.board.pitch
+        self._murmur = Murmur(text, self._quiet_place(), room, pitch, self._dpr, now)
+
+    def _quiet_place(self) -> tuple[float, float]:
+        """Where a notice covers nothing of ours."""
+        if self._mode is not c.Mode.TYPE:
+            return self.width() / 2, self.height() * 0.88
+        hangs_high = self.board != self._board_at(False)
+        return self.board.to_screen((4.5, 4.6 if hangs_high else layout.REACH[1] - 0.45))
 
     def _perform(self, cue: c.Cue, now: float) -> None:
         dpr = self._dpr
@@ -392,8 +280,16 @@ class Halo(QWidget):
             case c.KeyTapped(key, at):
                 self._comet.spend()
                 self._keys.tap(key, now)
+                self._strip.tap(key, now)
+                if self._undo:
+                    self._undo.tapped(now)
                 self._passing.append(Bloom(self.board.to_screen(at), key, dpr, now))
                 self._chimes.play("tap")
+            case c.Words(options, chosen):
+                self._strip.say(options, chosen, now)
+            case c.Corrected(old, _):
+                key = self._keys.lit(layout.DELETE)
+                self._undo = Undo(self.board, self.width(), old, key, dpr, now)
             case c.WordDeleted(word):
                 self._orbs, self._leaving = None, []
                 if word:
@@ -436,9 +332,15 @@ class Halo(QWidget):
         left, top = box.left / dpr, box.top / dpr
         right, bottom = left + box.width / dpr, top + box.height / dpr
         self._passing.append(Outline(left, top, right, bottom, now))
-        _, usual = self._board_at(False).to_screen((0, -1.6))
+
+        def hidden(high: bool) -> float:
+            """How much of the box's height the keyboard would cover."""
+            board = self._board_at(high)
+            (_, first), (_, last) = (board.to_screen((0, layout.REACH[k])) for k in (1, 3))
+            return max(0.0, min(bottom, last) - max(top, first))
+
         tall = bottom - top > self.height() * 0.45  # a whole page: no side is free
-        high = bottom > usual and not tall
+        high = hidden(True) < hidden(False) and not tall
         if self._mode is c.Mode.TYPE:
             self._hang(high)
         else:
@@ -453,6 +355,7 @@ class Halo(QWidget):
         if board != self.board:
             self.board = self._comet.board = self._whisper.board = board
             self._keys.move(board)
+            self._strip.move(board)
 
     def _on_screen(self, path: np.ndarray) -> np.ndarray | None:
         """A sweep in logical pixels, or None when there is nothing to draw."""
@@ -466,6 +369,19 @@ class Halo(QWidget):
             self._orbs.leave(now)
             self._leaving.append(self._orbs)
             self._orbs = None
+
+    def _take_help(self, on: bool | None) -> None:
+        now = self._clock()
+        if self._mode is c.Mode.TYPE:  # nothing may hang in front of the keys
+            if on is not False:
+                self._say("put the keyboard away to see the gestures", now)
+        elif on is False or (on is None and self._card and not self._card.leaving(now)):
+            if self._card:
+                self._card.leave(now)
+        else:
+            size = self.width(), self.height()
+            self._card = Card(self._cfg, size, self._dpr, now)
+        self._run(now)
 
     def _take_blink(self, ms: int) -> None:
         now = self._clock()
@@ -501,12 +417,13 @@ class Halo(QWidget):
             self._timer.stop()
 
     def _moving(self, now: float) -> bool:
-        parts = [self._ghost, self._ring, self._keys, self._comet, self._whisper]
+        parts = [self._ghost, self._ring, self._second, self._keys, self._strip]
+        parts += [self._comet, self._whisper]
         if self._orbs:
             parts.append(self._orbs)
         return (
             now < self._blind_until
-            or bool(self._passing or self._leaving or self._murmur)
+            or bool(self._passing or self._leaving or self._murmur or self._undo or self._card)
             or any(part.moving(now) for part in parts)
         )
 
@@ -516,18 +433,32 @@ class Halo(QWidget):
         self._leaving = [o for o in self._leaving if not o.gone(now)]
         if self._murmur and now >= self._murmur.end:
             self._murmur = None
+        if self._undo and now >= self._undo.end:
+            self._undo = None
+        if self._card and now >= self._card.end:
+            self._card = None
         if now < self._blind_until:
             return scene
         palm = self._ghost.palm(now)
-        pen = self._ring.at(now) if self._mode is c.Mode.TYPE else None
+        typing = self._mode is c.Mode.TYPE
+        pen = self._ring.at(now) if typing else None
+        rings = [p for p in (pen, self._second.pen(now)) if typing and p is not None]
+        on = {self._key, self._second.key}
+        gold = 0.5 * self._strip.gold(now)  # the space bar shines along with the word it will type
+        if self._card:
+            self._card.draw(scene, now)
         self._keys.follow(palm)
-        self._keys.draw(scene, now, None if pen is None else self.board.to_keys(pen), self._key)
+        self._keys.draw(scene, now, [self.board.to_keys(p) for p in rings], on, gold)
+        self._strip.draw(scene, now, self._keys.out(now), on)
+        if self._undo:
+            self._undo.draw(scene, now)
         for orbs in (*self._leaving, self._orbs):
             if orbs:
                 orbs.draw(scene, now)
         self._whisper.draw(scene, now)
         if self._murmur:
             self._murmur.draw(scene, now)
+        self._second.draw(scene, now)
         self._ghost.draw(scene, now)
         self._comet.draw(scene, now, pen)
         for effect in self._passing:

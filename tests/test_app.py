@@ -5,14 +5,16 @@ import threading
 
 import numpy as np
 import pytest
-from fakes import FakeTouch
+from fakes import FakeGuard, FakeSpeller, FakeTouch
 
 from keymouse import contracts as c
 from keymouse import layout
 from keymouse.app import Pilot
 from keymouse.eyes.landmarker import Look
+from keymouse.reflex.keyboard import keyboard_box
 from keymouse.timing import Timings
 from keymouse.tools import puppet
+from keymouse.writer import Writer
 
 SCREEN = (1600, 900)
 
@@ -40,8 +42,18 @@ class Rig:
     def __init__(self, cfg, **how):
         self.cfg, self.halo, self.touch = cfg, FakeHalo(), FakeTouch()
         self.touch.armed = False
+        self.guard, self.speller = FakeGuard(), FakeSpeller()
+        self.writer = Writer(
+            cfg,
+            touch=self.touch,
+            guard=self.guard,
+            make_speller=lambda: self.speller,
+            cue=self.halo.cue,
+        )
+        self.writer.load()
         self.pilot = Pilot(
             cfg,
+            writer=self.writer,
             touch=self.touch,
             halo=self.halo,
             timings=Timings(),
@@ -57,6 +69,7 @@ class Rig:
             self.t += 33
             hf = puppet.hand(t_ms=self.t, **hand) if hand else None
             self.pilot.see(Look(self.t, hf, 20.0))
+            self.writer.flush()
 
     def reach(self, u, v):
         """0..1 of the reach box -> image coordinates."""
@@ -65,7 +78,9 @@ class Rig:
 
     def key(self, p):
         left, top, right, bottom = layout.REACH
-        return self.reach((p[0] - left) / (right - left), (p[1] - top) / (bottom - top))
+        (x0, x1), (y0, y1) = keyboard_box(self.cfg).x, self.cfg.reach.y
+        u, v = (p[0] - left) / (right - left), (p[1] - top) / (bottom - top)
+        return x0 + u * (x1 - x0), y0 + v * (y1 - y0)
 
     def wake(self):
         self.show(0.9, pose=c.Pose.PALM)
@@ -78,7 +93,7 @@ class Rig:
 
     def tap(self, *keys):
         for k in keys:
-            at = self.key(layout.PAD[k])
+            at = self.key({**layout.PAD, **layout.SLOTS}[k])
             self.show(frames=14, at=at)
             for u in (0.3, 0.8, 0.8, 0.3):
                 self.show(at=at, tap=u)
@@ -153,6 +168,59 @@ def test_shift_is_for_one_character(rig):
     rig.tap(layout.SHIFT, "h", "i", layout.SHIFT, "2", layout.SHIFT, layout.SHIFT, "k")
     assert rig.touch.box == "Hi@k"
     assert [s.on for s in rig.said(c.Shifted)] == [True, False] * 3
+
+
+def test_a_slip_is_corrected_and_delete_takes_it_back(rig):
+    rig.keyboard()
+    rig.tap(*"teh", layout.SPACE)
+    assert rig.touch.box == "the " and rig.said(c.Corrected) == [c.Corrected("teh", "the")]
+    rig.tap(layout.DELETE)
+    assert rig.touch.box == "teh "
+
+
+def test_a_word_from_the_strip(rig):
+    rig.keyboard()
+    rig.tap(*"th", "slot3")
+    assert rig.touch.box == "then "
+
+
+def test_leaving_the_keyboard_forgets_the_word(rig):
+    rig.keyboard()
+    rig.tap(*"te")
+    rig.show(0.7, pose=c.Pose.SHAKA)
+    assert rig.pilot.reflex.mode is c.Mode.POINT and rig.said(c.Words)[-1] == c.Words()
+
+
+def test_a_second_hand_is_only_wanted_at_the_keyboard(rig):
+    assert not rig.pilot.typing()
+    rig.wake()
+    assert not rig.pilot.typing()
+    rig.show(0.7, pose=c.Pose.SHAKA)
+    assert rig.pilot.typing()
+
+
+def test_the_glide_stops_before_a_click_and_on_a_kill(cfg):
+    class Glide:
+        def __init__(self):
+            self.log = []
+
+        def to(self, x, y):
+            self.log.append("to")
+
+        def stop(self):
+            self.log.append("stop")
+
+    glide = Glide()
+    rig = Rig(cfg, glide=glide)
+    rig.wake()
+    rig.show(0.5, at=rig.reach(0.5, 0.5))
+    assert set(glide.log) == {"to"} and rig.touch.at is None
+    press, seen = rig.touch.press, []
+    rig.touch.press = lambda *a: seen.append(glide.log[-1]) or press(*a)
+    rig.join(rig.reach(0.5, 0.5))
+    assert seen == ["stop"]
+    rig.pilot.kill()
+    assert glide.log[-1] == "stop"
 
 
 def test_a_blocked_window_is_mentioned(rig):

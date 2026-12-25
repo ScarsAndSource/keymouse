@@ -20,14 +20,16 @@ import numpy as np
 from keymouse import config, layout
 from keymouse import contracts as c
 from keymouse.eyes.landmarker import Look
+from keymouse.reflex.keyboard import keyboard_box
 from keymouse.tools import puppet
 
 STAGE = (1280, 720)  # logical pixels of a rendered show
 GIF_WIDTH = 960
 GIF_FRAME_MS = 30
-HERO_MS = 6480  # in the middle of the word
+HERO_MS = 7080  # both hands, and the word the space bar will correct
 HAND_MS = 1000 / 30
-WORD = "hello"
+WORD = "hwllo"  # a slip, for the space bar to correct
+LEFT = set("qwertasdfgzxcvb")  # typed by the left hand
 QUESTION = "so, does it work?"
 CLOSING_MS = 120  # how long the puppet takes to join its fingers
 
@@ -41,6 +43,8 @@ class Beat:
     pose: c.Pose = c.Pose.POINT
     join: float = 0.0
     tap: bool = False
+    left: tuple[float, float] | None = None  # where the other hand gets to, None: it is not there
+    left_tap: bool = False
 
 
 def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
@@ -52,14 +56,27 @@ def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
 
     def key(name):
         left, top, right, bottom = layout.REACH
-        x, y = {**layout.KEYS, **layout.SPECIALS}[name]
-        return screen((x - left) / (right - left), (y - top) / (bottom - top))
+        (x0, x1), (y0, y1) = keyboard_box(cfg).x, cfg.reach.y
+        x, y = layout.PAD[name]
+        u, v = (x - left) / (right - left), (y - top) / (bottom - top)
+        return x0 + u * (x1 - x0), y0 + v * (y1 - y0)
 
     pose = c.Pose
     start, chat, rest = screen(0.62, 0.66), screen(*chat_at), screen(0.5, 0.5)
+    right, left = key("j"), key("f")
     typing = []
-    for name in (*WORD, layout.ENTER):
-        typing += [Beat(370, key(name)), Beat(90, key(name)), Beat(200, key(name), tap=True)]
+    for name in (*WORD, layout.SPACE, layout.ENTER):
+        if by_left := name in LEFT:
+            left = key(name)
+        else:
+            right = key(name)
+        typing += [
+            Beat(330, right, left=left),
+            Beat(90, right, left=left),
+            Beat(200, right, left=left, tap=not by_left, left_tap=by_left),
+        ]
+        if name == layout.SPACE:  # time to see what became of the word
+            typing.append(Beat(650, right, left=left))
     return [
         Beat(950, start, pose.PALM),
         Beat(250, start),
@@ -69,35 +86,45 @@ def script(cfg: config.Config, chat_at: tuple[float, float]) -> list[Beat]:
         Beat(250, chat, pose.TWO),
         Beat(650, rest, pose.SHAKA),
         Beat(350, rest),
-        *typing[:-3],
-        Beat(500, key(WORD[-1])),
-        *typing[-3:],
-        Beat(700, key(layout.ENTER)),
-        Beat(1050, key(layout.ENTER), pose.FIST),
+        Beat(450, right, left=key("f")),
+        *typing,
+        Beat(600, right),
+        Beat(1050, right, pose.FIST),
     ]
 
 
-def perform(beats: list[Beat], entry_ms: float = 500) -> Iterator[tuple[float, c.HandFrame | None]]:
+Hands = tuple[c.HandFrame | None, c.HandFrame | None]
+
+
+def perform(beats: list[Beat], entry_ms: float = 500) -> Iterator[tuple[float, *Hands]]:
     """The script as 30 camera frames a second, with an empty stage before and after."""
     t = 0.0
     while t < entry_ms:
-        yield t, None
+        yield t, None, None
         t += HAND_MS
-    at, join, begin = np.array(beats[0].to), 0.0, entry_ms
+    at, other, join, begin = np.array(beats[0].to), None, 0.0, entry_ms
     for beat in beats:
         start, joined = at, join
+        left = None if beat.left is None else np.array(beat.left)
+        left_from = left if other is None else other
         while t < begin + beat.ms:
             u = (t - begin) / beat.ms
-            grip = min(1.0, (t - begin) / CLOSING_MS)
-            at = start + (np.array(beat.to) - start) * u * u * (3 - 2 * u)
+            grip, ease = min(1.0, (t - begin) / CLOSING_MS), u * u * (3 - 2 * u)
+            at = start + (np.array(beat.to) - start) * ease
             join = joined + (beat.join - joined) * grip
-            tap = np.sin(np.pi * u) ** 2 if beat.tap else 0.0
+            dip = np.sin(np.pi * u) ** 2
             sway = 0.002 * np.array((np.sin(t / 310), np.sin(t / 430)))
-            yield t, puppet.hand(beat.pose, tuple(at + sway), join, tap, t_ms=round(t))
+            ms = round(t)
+            hand = puppet.hand(beat.pose, tuple(at + sway), join, dip * beat.tap, t_ms=ms)
+            second = None
+            if left is not None:
+                there = tuple(left_from + (left - left_from) * ease + sway[::-1])
+                second = puppet.hand(at=there, tap=dip * beat.left_tap, left=True, t_ms=ms)
+            yield t, hand, second
             t += HAND_MS
-        at, join, begin = np.array(beat.to), beat.join, begin + beat.ms
+        at, other, join, begin = np.array(beat.to), left, beat.join, begin + beat.ms
     while t < begin + 1100:
-        yield t, None
+        yield t, None, None
         t += HAND_MS
 
 
@@ -120,6 +147,9 @@ class Chat:
     def move(self, x, y):
         pass
 
+    def foreign_input(self) -> bool:
+        return False
+
     def scroll(self, notches):
         pass
 
@@ -130,13 +160,12 @@ class Chat:
     def release(self, button, x, y):
         pass
 
-    def type_text(self, text) -> bool:
-        self.text += text
+    def edit(self, backspaces, text) -> bool:
+        self.text = self.text[: len(self.text) - backspaces] + text
         return True
 
     def backspace(self, n) -> bool:
-        self.text = self.text[:-n]
-        return True
+        return self.edit(n, "")
 
     def tap_key(self, name) -> bool:
         self.sent.append(self.text)
@@ -144,17 +173,34 @@ class Chat:
         return True
 
 
+class Open:
+    """A guard with nothing to guard."""
+
+    private, focus_token = False, 0
+
+    def refresh(self) -> bool:
+        return False
+
+
 class Director:
     """Feeds the puppet's hand to the app's own pilot, one camera frame at a time."""
 
     def __init__(self, cfg: config.Config, halo, chat: Chat):
         from keymouse.app import Pilot
+        from keymouse.scribe.speller import Speller
         from keymouse.timing import Timings
+        from keymouse.writer import Writer
 
-        self._pilot = Pilot(cfg, touch=chat, halo=halo, timings=Timings(), looks=lambda *_: ())
+        self._writer = Writer(
+            cfg, touch=chat, guard=Open(), make_speller=lambda: Speller(cfg.scribe), cue=halo.cue
+        )
+        self._writer.load()
+        parts = dict(touch=chat, halo=halo, timings=Timings(), writer=self._writer)
+        self._pilot = Pilot(cfg, looks=lambda *_: (), **parts)
 
-    def frame(self, t: float, hand: c.HandFrame | None) -> None:
-        self._pilot.see(Look(round(t), hand, 10.0))
+    def frame(self, t: float, hand: c.HandFrame | None, other: c.HandFrame | None) -> None:
+        self._pilot.see(Look(round(t), hand, 10.0, other))
+        self._writer.flush()
 
 
 # -- the stage ----------------------------------------------------------------
@@ -243,7 +289,7 @@ def frames(cfg: config.Config, every_ms: float) -> Iterator[tuple[float, object]
     chat = Chat()
     director = Director(cfg, halo, chat)
     due = 0.0
-    for t, hand in perform(script(cfg, field_at())):
+    for t, *hands in perform(script(cfg, field_at())):
         while due < t:
             now[0] = due
             image = QImage(*halo.screen_px, QImage.Format.Format_ARGB32_Premultiplied)
@@ -256,7 +302,7 @@ def frames(cfg: config.Config, every_ms: float) -> Iterator[tuple[float, object]
             yield due, image
             due += every_ms
         now[0] = t
-        director.frame(t, hand)
+        director.frame(t, *hands)
         QCoreApplication.sendPostedEvents(halo)
 
 
@@ -335,8 +381,8 @@ def watch() -> int:
 
     def step():
         while upcoming[0][0] <= now_ms() - began:
-            t, hand = upcoming[0]
-            director.frame(began + t, hand)
+            t, *hands = upcoming[0]
+            director.frame(began + t, *hands)
             try:
                 upcoming[0] = next(show)
             except StopIteration:

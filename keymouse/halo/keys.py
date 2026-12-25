@@ -21,8 +21,9 @@ FOLD_PACE = 0.62  # going home is quicker than coming out
 KEY_PX = 0.36  # sizes of type, in key widths
 WORD_PX = 0.42
 ORB_PX = 0.27
+STRIP_PX = 0.32
 WHISPER_PX = 0.29
-NOTICE_PX = 0.21
+NOTICE_PX = 0.23
 
 
 def _hairline(width: float, *strokes: list[tuple[float, float]]) -> QPainterPath:
@@ -102,6 +103,7 @@ class Keyboard:
         """Hang the same letters somewhere else. The size must stay: they are baked."""
         self.board = board
         self._homes = np.array([board.to_screen(s) for s in SPOTS])
+        self._still: list | None = None
 
     def bake(self) -> None:
         """Do this ahead of time: it takes a tenth of a second."""
@@ -146,7 +148,8 @@ class Keyboard:
         self._warm = np.where(meant, now, np.minimum(self._warm, now - 500))
 
     def tap(self, key: str, now: float) -> None:
-        self._warm[NAMES.index(key)] = now
+        if key in HOMES:
+            self._warm[NAMES.index(key)] = now
 
     def shift(self, on: bool) -> None:
         self._shifted = on
@@ -155,32 +158,50 @@ class Keyboard:
         self._warm[:] = -math.inf
         self._shifted = False
 
+    def lit(self, name: str) -> QPixmap:
+        return self._ink[NAMES.index(name)][2]
+
+    def out(self, now: float) -> float:
+        """How far the letters have come out, 0..1."""
+        return self._open.at(now) / (STAGGER_MS * (len(NAMES) - 1) + FLIGHT_MS)
+
     def moving(self, now: float) -> bool:
         lit = self._open.at(now) > 0 and now - self._warm.max() < 1800
         return self._open.moving(now) or bool(lit)
 
-    def draw(self, scene, now: float, pen, on: str | None = None) -> None:
-        """on: the key a tap would type. It must stand out from its neighbours at a glance."""
+    def draw(self, scene, now: float, pens=(), on=(), space: float = 0.0) -> None:
+        """pens: where the fingers are, in key widths. on: the keys a tap would type now. They
+        must stand out from their neighbours at a glance. space: how golden the space bar is."""
         clock = self._open.at(now)
         if clock <= 0:
             return
         x, y = self.board.to_screen(CLOUD_AT)
-        full = STAGGER_MS * (len(NAMES) - 1) + FLIGHT_MS
-        scene.sprite(self._cloud, x, y, float(smooth(clock / full * 1.4)), snap=True)
+        scene.sprite(self._cloud, x, y, float(smooth(self.out(now) * 1.4)), snap=True)
         near = np.zeros(len(NAMES))
-        if pen is not None:
-            near = 0.35 * np.exp(-((np.hypot(*(SPOTS - np.asarray(pen)).T) / 0.95) ** 2))
-        if on is not None:
-            near[NAMES.index(on)] = 1.0
+        for pen in pens:
+            glow = 0.35 * np.exp(-((np.hypot(*(SPOTS - np.asarray(pen)).T) / 0.95) ** 2))
+            near = np.maximum(near, glow)
+        for key in on:
+            if key in HOMES:
+                near[NAMES.index(key)] = 1.0
         gold = np.exp(-(now - self._warm) / 420)
+        bar = NAMES.index(layout.SPACE)
+        gold[bar] = max(gold[bar], space)
         if self._shifted:
             gold[NAMES.index(layout.SHIFT)] = 1.0
-        for i, (base, lit, hot) in enumerate(self._ink):
+        busy = range(len(NAMES))
+        if not self._open.moving(now):  # most keys just hang there, the same in every frame
+            glows = (near > 0.03) | (gold > 0.02)
+            still = self._at_rest(scene)
+            scene.marks += [still[i] for i in np.flatnonzero(~glows)]
+            busy = np.flatnonzero(glows)
+        for i in busy:
+            base, lit, hot = self._ink[i]
             t = clamp((clock - self._delay[i]) / FLIGHT_MS)
             if t <= 0:
                 continue
             x, y = self._homes[i]
-            scale = 1.18 if NAMES[i] == on else 1.0
+            scale = 1.18 if NAMES[i] in on else 1.0
             if t < 1:
                 k = settle(t)
                 way = self._homes[i] - self._from
@@ -196,6 +217,15 @@ class Keyboard:
             if g > 0.02:
                 scene.sprite(hot, x, y, there * g, scale, snap=snap)
 
+    def _at_rest(self, scene) -> list:
+        """The marks of all keys that nothing happens to."""
+        if self._still is None:
+            blank = type(scene)(self.dpr)
+            for (base, _, _), (x, y) in zip(self._ink, self._homes, strict=True):
+                blank.sprite(base, x, y, 0.80, snap=True)
+            self._still = blank.marks
+        return self._still
+
 
 def fit(text: str, style: str, px: float, room: float) -> tuple[str, float]:
     """Shrink a long text into its room; past the limits of the eye, drop its middle."""
@@ -209,6 +239,153 @@ def fit(text: str, style: str, px: float, room: float) -> tuple[str, float]:
         keep -= 1
         text = text[: (keep + 1) // 2].rstrip() + "…" + text[-(keep // 2) :].lstrip()
     return text, px
+
+
+class Place:
+    """One word of the strip. A new word fades in where the old one fades out."""
+
+    TURN_MS = 130.0
+
+    def __init__(self, at: tuple[float, float]):
+        self.at = at
+        self.text = ""
+        self._was = ("", 0.0, 0.0)  # the word before: its text, gold and strength at the time
+        self._t0 = self._tapped = -math.inf
+        self._gold = Ramp()
+        self._there = Ramp()
+
+    def say(self, text: str, chosen: bool, now: float) -> None:
+        if text != self.text:
+            self._was = self.text, self._shine(now), self._new(now)
+            self.text, self._t0, self._tapped = text, now, -math.inf
+            self._there.to(float(bool(text)), 180, now)
+            self._gold = Ramp(float(chosen))
+        self._gold.to(float(chosen), self.TURN_MS, now)
+
+    def tap(self, now: float) -> None:
+        self._tapped = now
+
+    def gold(self, now: float) -> float:
+        return self._gold.at(now) * self._there.at(now)
+
+    def _shine(self, now: float) -> float:
+        return max(self._gold.at(now), math.exp(-(now - self._tapped) / 420))
+
+    def _new(self, now: float) -> float:
+        return float(smooth((now - self._t0) / self.TURN_MS))
+
+    def moving(self, now: float) -> bool:
+        return (
+            now - self._t0 < self.TURN_MS
+            or now - self._tapped < 1800
+            or self._gold.moving(now)
+            or self._there.moving(now)
+        )
+
+    def words(self, now: float) -> list[tuple[str, float, float]]:
+        """What to draw: text, gold and strength."""
+        new, (old, gold, left) = self._new(now), self._was
+        both = [(old, gold, left * (1 - new)), (self.text, self._shine(now), new)]
+        return [w for w in both if w[0] and w[2] > 0]
+
+    def there(self, now: float) -> float:
+        return self._there.at(now)
+
+
+class Strip:
+    """Up to three words above the digits, to tap like keys. Gold is what space will type."""
+
+    ROOM = 2.62  # key widths for a word, of the 3 from one place to the next
+
+    def __init__(self, board: layout.Board, dpr: float):
+        self.dpr = dpr
+        self._places = {name: Place((0, 0)) for name in layout.SLOTS}
+        self.move(board)
+
+    def move(self, board: layout.Board) -> None:
+        self.board = board
+        for name, place in self._places.items():
+            place.at = board.to_screen(layout.SLOTS[name])
+
+    def say(self, options: tuple[str, ...], chosen: int | None, now: float) -> None:
+        for i, place in enumerate(self._places.values()):
+            place.say(options[i] if i < len(options) else "", i == chosen, now)
+
+    def tap(self, name: str, now: float) -> None:
+        if name in self._places:
+            self._places[name].tap(now)
+
+    def gold(self, now: float) -> float:
+        """How sure it is that space will type one of these words."""
+        return max(place.gold(now) for place in self._places.values())
+
+    def moving(self, now: float) -> bool:
+        return any(place.moving(now) for place in self._places.values())
+
+    def draw(self, scene, now: float, seen: float, on=()) -> None:
+        """seen: how much of the keyboard is there. on: the keys a tap would type now."""
+        pitch, dpr = self.board.pitch, self.dpr
+        # Two neighbouring shades add up to an even one where they meet.
+        shade = theme.veil(round(pitch * 1.95), round(pitch * 0.56), dpr, theme.LINE_SCRIM)
+        for place in self._places.values():
+            scene.sprite(shade, *place.at, seen * place.there(now), snap=True)
+        for name, place in self._places.items():
+            lit = name in on
+            for text, gold, alpha in place.words(now):
+                self._word(scene, *place.at, text, gold, seen * alpha, lit)
+            if lit and place.text:
+                x, y = place.at[0], place.at[1] + pitch * 0.30
+                ends = [(x - pitch * 0.3, y, x + pitch * 0.3, y)]
+                scene.lines(ends, FROST, 1.8, seen * place.there(now))
+
+    def _word(self, scene, x, y, text: str, gold: float, alpha: float, lit: bool) -> None:
+        # Measured in the wider style, so that a word keeps its size when it turns gold.
+        text, px = fit(text, theme.WORD, self.board.pitch * STRIP_PX, self.ROOM * self.board.pitch)
+        scale = 1.1 if lit else 1.0
+        if gold < 1:
+            white = theme.word(FROST, text, theme.KEY, px, 0.75 if lit else 0.0, self.dpr)
+            scene.sprite(white, x, y, alpha * (1 - gold) * (1 if lit else 0.8), scale, snap=True)
+        if gold > 0.02:
+            warm = theme.word(AURUM, text, theme.WORD, px, 0.55, self.dpr)
+            scene.sprite(warm, x, y, alpha * gold, scale, snap=True)
+
+
+class Undo:
+    """A word was changed: next to the delete key stands what that key would bring back."""
+
+    IN_MS, STAY_MS, OUT_MS = 220.0, 3600.0, 420.0
+    OWN_TAP_MS = 60.0  # the tap that finished the word is reported together with the change
+
+    def __init__(self, board: layout.Board, width: float, old: str, key: QPixmap, dpr, now):
+        """width: of the screen. key: the delete key, lit."""
+        self.dpr, self._pitch, self._delete = dpr, board.pitch, key
+        x, y = board.to_screen(layout.SPECIALS[layout.DELETE])
+        self._key = x, y
+        left = x + board.pitch * 0.72
+        room = min(board.pitch * 3.2, width - left - 16)
+        self._text, self._px = fit(f"back to “{old}”", theme.KEY, board.pitch * NOTICE_PX, room)
+        self._half = theme.text_width(self._text, theme.KEY, self._px) / 2
+        self._at = left + self._half, y
+        self._t0, self.end = now, now + self.STAY_MS
+
+    def tapped(self, now: float) -> None:
+        """Another key: the offer is over."""
+        if now - self._t0 > self.OWN_TAP_MS:
+            self.leave(now)
+
+    def leave(self, now: float) -> None:
+        self.end = min(self.end, now + self.OUT_MS)
+
+    def draw(self, scene, now: float) -> None:
+        seen = min((now - self._t0) / self.IN_MS, (self.end - now) / self.OUT_MS)
+        seen = float(smooth(seen))
+        half_w, half_h = round(self._half + self._pitch * 0.45), round(self._pitch * 0.36)
+        scene.sprite(
+            theme.veil(half_w, half_h, self.dpr, theme.LINE_SCRIM), *self._at, seen, snap=True
+        )
+        scene.sprite(self._delete, *self._key, seen * 0.6, snap=True)
+        line = theme.word(FROST, self._text, theme.KEY, self._px, 0.0, self.dpr)
+        scene.sprite(line, *self._at, seen * 0.85, snap=True)
 
 
 class Orbs:
@@ -399,14 +576,15 @@ class Murmur:
 
     def __init__(self, text: str, at: tuple[float, float], room: float, pitch: float, dpr, now):
         self._text, self._px = fit(text, theme.KEY, pitch * NOTICE_PX, room)
-        self._at, self._pitch, self.dpr = at, pitch, dpr
+        self.at, self._pitch, self.dpr = at, pitch, dpr
         self._t0, self.end = now, now + self.STAY_MS
 
     def draw(self, scene, now: float) -> None:
         alpha = float(smooth(min(now - self._t0, self.end - now) / self.FADE_MS))
         half = theme.text_width(self._text, theme.KEY, self._px) / 2
         pitch = self._pitch
-        shade = theme.veil(round(half + pitch * 0.4), round(pitch * 0.32), self.dpr)
-        scene.sprite(shade, *self._at, alpha, snap=True)
+        room = round(half + pitch * 0.45), round(pitch * 0.36)
+        shade = theme.veil(*room, self.dpr, theme.LINE_SCRIM)
+        scene.sprite(shade, *self.at, alpha, snap=True)
         line = theme.word(FROST, self._text, theme.KEY, self._px, 0.0, self.dpr)
-        scene.sprite(line, *self._at, alpha * 0.9, snap=True)
+        scene.sprite(line, *self.at, alpha * 0.9, snap=True)

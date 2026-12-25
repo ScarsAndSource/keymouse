@@ -6,14 +6,14 @@ With the ring finger beside them it is a right click.
 Join them and move the hand: scrolling, and never a click as well.
 TYPE: the index fingertip hangs over the keyboard, and a short dip of it types one key.
 
+One hand is in charge. A second one types and does nothing else: no cursor, no clicks, no poses.
+
 One thread at a time: call sleep(), wake() and keyboard() from the thread that calls update(), and
 carry out the events they return.
 """
 
 from collections import Counter, deque
 from math import dist
-
-import numpy as np
 
 from keymouse import layout
 from keymouse.config import Config
@@ -23,7 +23,6 @@ from keymouse.contracts import (
     FindBox,
     HandFrame,
     HudFrame,
-    KeyTap,
     Mode,
     ModeChanged,
     MoveTo,
@@ -31,24 +30,21 @@ from keymouse.contracts import (
     Scroll,
 )
 from keymouse.reflex import poses
-from keymouse.reflex.filters import Grip, Hold, Leash, OneEuro, Swipe, Switch, Tap
+from keymouse.reflex.filters import Grip, Hold, Leash, OneEuro, Swipe, Switch
+from keymouse.reflex.keyboard import GAP_MS, JUMP, Keyboard
+from keymouse.reflex.poses import Hand
 
 HOLDABLE = {Pose.PALM, Pose.FIST, Pose.SHAKA, Pose.THUMB_UP}
 POINTING = {Pose.POINT, Pose.TWO, Pose.THREE}
 JOINABLE = {Pose.TWO, Pose.THREE}
-GAP_MS = 100  # losing the hand for less than this changes nothing
 DOUBLE_CLICK_MS = 500  # the Windows default; the second click must land on the same few pixels
 SNAP_PX = 24
-PALM_M = (0.01, 1.0)  # a palm length outside this is not a hand
-JUMP = 0.3  # frame heights between two frames: the tracker slipped, the hand did not fly
 JUMPS = 2  # frames after which it was the hand after all
 CLOSING = 0.0008  # palm lengths per ms: faster than this two fingertips are joining or parting
 CURLING = 0.003  # the same for the index finger folding in or out, which is no pointing either
 SETTLED = 0.001  # after a clutch the cursor waits until the finger is this calm
 SPEED_MS = 90  # ... all measured over about this long, because one frame is mostly noise
-AIM_MS = 70  # a tap lands where the fingertip was, on average, for this long before it dipped
 MEMORY_MS = 600
-PALM = (0, 5, 9, 13, 17)  # wrist and knuckles: what the fingers cannot move
 SCROLL_FILTER = (2.0, 4.0)  # One Euro in frame heights: the palm is far steadier than a fingertip
 SCROLL_SLACK = 0.02  # palm lengths
 
@@ -58,7 +54,8 @@ class Reflex:
         self._cfg = cfg
         self._screen = screen
         self._aspect = cfg.camera.width / cfg.camera.height
-        self._pitch = layout.Board.for_screen(*screen, cfg.halo.keyboard_scale).pitch
+        pitch = layout.Board.for_screen(*screen, cfg.halo.keyboard_scale).pitch
+        self._keyboard = Keyboard(cfg, pitch)
         hold = cfg.hold_ms
         awake = {Pose.FIST: hold.sleep, Pose.SHAKA: hold.keyboard, Pose.THUMB_UP: hold.find}
         self._holds = {
@@ -69,7 +66,7 @@ class Reflex:
         self.mode = Mode.ASLEEP
         self._hold = Hold()
         self._join = Switch(cfg.join.close, cfg.join.release, cfg.join.frames)
-        self._tap, self._swipe = Tap(cfg.tap), Swipe(cfg.swipe)
+        self._swipe = Swipe(cfg.swipe)
         self._pose = Pose.OTHER
         self._t_ms: int | None = None
         self._seen_ms: int | None = None  # last frame with a hand
@@ -97,6 +94,7 @@ class Reflex:
         events = [ModeChanged(self.mode, new, reason)]
         self.mode = new
         self._forget()
+        self._keyboard.reset()
         self._hold.spend()
         self._seen_ms = None
         self._missing = False
@@ -107,7 +105,6 @@ class Reflex:
     def _forget(self) -> None:
         """Drop everything learned from the hand's motion. The cursor stays where it is."""
         self._join.reset()
-        self._tap.reset()
         self._swipe.reset()
         self._aim_x, self._aim_y = self._one_euro(), self._one_euro()
         self._palm_x, self._palm_y = OneEuro(*SCROLL_FILTER), OneEuro(*SCROLL_FILTER)
@@ -119,9 +116,6 @@ class Reflex:
         self._lifts: deque[tuple[int, float]] = deque()  # height of the index fingertip
         self._settled = False  # the index finger has unfolded since the cursor was parked
         self._trail: deque[tuple[int, tuple[float, float]]] = deque()  # cursor
-        self._pens: deque[tuple[int, tuple[float, float], str | None]] = deque()  # raw pen, key
-        self._key: str | None = None
-        self._pen: tuple[float, float] | None = None
         self._votes: Counter[tuple[bool, bool]] = Counter()  # ring, little finger out
         self._joined_ms = 0
         self._joined_at = (0.0, 0.0)  # palm
@@ -133,71 +127,79 @@ class Reflex:
 
     # ------------------------------------------------------------ every frame
 
-    def update(self, t_ms: int, hand: HandFrame | None) -> tuple[list[Event], HudFrame]:
+    def update(
+        self, t_ms: int, hand: HandFrame | None, other: HandFrame | None = None
+    ) -> tuple[list[Event], HudFrame]:
+        """hand: the one in charge. other: a second one, which matters only in TYPE mode."""
         dt_ms = 0 if self._t_ms is None else max(0, t_ms - self._t_ms)
         self._t_ms = t_ms
-        w = _world(hand)
-        if w is None or self._slipped(t_ms, hand.image):
-            return self._without_hand(t_ms, dt_ms)
-        p = poses.flat(hand.image, self._aspect)
-        palm = _middle(p)
-        if self._missing and t_ms - self._seen_ms > GAP_MS:
-            self._forget()
-        self._missing = False
-        self._pose = _pose(w, p)
-        events = self._read_hold(dt_ms)
-        following = False
-        if self.mode is not Mode.ASLEEP:
-            events += self._read_swipe(t_ms, palm, poses.size(p))
-        self._palm, self._seen_ms = palm, t_ms
-        if self.mode is Mode.POINT:
-            following = self._point(t_ms, w, p, events)
-        elif self.mode is Mode.TYPE:
-            self._type(t_ms, w, p, events)
-
-        typing = self.mode is Mode.TYPE
+        mine = poses.read(hand, self._aspect)
+        if mine is not None and self._slipped(t_ms, mine):
+            mine = None
+        if mine is None:
+            events, following = self._without_hand(t_ms, dt_ms), False
+        else:
+            events, following = self._with_hand(t_ms, dt_ms, mine)
+        writer = helper = None
+        if self.mode is Mode.TYPE:
+            both = self._cfg.typing.two_hands
+            theirs = poses.read(other, self._aspect) if both else None
+            taps, writer, helper = self._keyboard.update(t_ms, mine, theirs)
+            events += taps
+        pointing = self.mode is Mode.POINT and mine is not None
         return events, HudFrame(
             t_ms=t_ms,
             mode=self.mode,
-            pose=self._pose,
-            hand=hand.image,
+            pose=mine.pose if mine else Pose.OTHER,
+            hand=hand.image if mine else None,
             cursor=self._cursor,
-            pen=self._pen if typing else None,
-            key=self._key if typing else None,
-            squeeze=self._tap.depth() if typing else self._closeness(),
-            down=self._tap.since is not None if typing else self._join.down,
-            scrolling=self._scroll is not None,
+            pen=writer.pen if writer else None,
+            key=writer.key if writer else None,
+            squeeze=writer.squeeze if writer else self._closeness() if pointing else 0.0,
+            down=writer.down if writer else pointing and self._join.down,
+            scrolling=pointing and self._scroll is not None,
             hold=self._hold.progress(self._holds[self.mode]),
-            parked=self.mode is Mode.POINT and not following and not self._join.down,
+            parked=pointing and not following and not self._join.down,
+            other=helper.finger() if helper else None,
         )
 
-    def _without_hand(self, t_ms: int, dt_ms: int) -> tuple[list[Event], HudFrame]:
+    def _with_hand(self, t_ms: int, dt_ms: int, hand: Hand) -> tuple[list[Event], bool]:
+        """Events, and whether the cursor is following the finger."""
+        if self._missing and t_ms - self._seen_ms > GAP_MS:
+            self._forget()
+        self._missing = False
+        self._pose = hand.pose
+        events = self._read_hold(dt_ms)
+        if self.mode is not Mode.ASLEEP:
+            events += self._read_swipe(t_ms, hand)
+        self._palm, self._seen_ms = hand.palm, t_ms
+        if self.mode is not Mode.POINT:
+            return events, False
+        return events, self._point(t_ms, hand, events)
+
+    def _without_hand(self, t_ms: int, dt_ms: int) -> list[Event]:
         self._missing = True
         if self._seen_ms is None:
             self._seen_ms = t_ms
         gone_ms = t_ms - self._seen_ms
         self._hold.update(dt_ms, None, self._holds[self.mode])
-        events = []
         if gone_ms >= GAP_MS:
             self._forget()
         if self.mode is not Mode.ASLEEP and gone_ms >= self._cfg.hold_ms.lost:
-            events = self._go(Mode.ASLEEP, "lost")
-        return events, HudFrame(
-            t_ms=t_ms,
-            mode=self.mode,
-            cursor=self._cursor,
-            hold=self._hold.progress(self._holds[self.mode]),
-        )
+            return self._go(Mode.ASLEEP, "lost")
+        return []
 
     # ------------------------------------------------------- reading the hand
 
-    def _slipped(self, t_ms: int, image: np.ndarray) -> bool:
+    def _slipped(self, t_ms: int, hand: Hand) -> bool:
         """The hand is suddenly somewhere else. Believe it only when it stays there."""
-        if self._palm is None or t_ms - self._seen_ms > GAP_MS:
+        known = self._palm is not None and t_ms - self._seen_ms <= GAP_MS
+        if not known or dist(hand.palm, self._palm) < JUMP:
             self._jumps = 0
             return False
-        if dist(_middle(poses.flat(image, self._aspect)), self._palm) < JUMP:
-            self._jumps = 0
+        if self.mode is Mode.TYPE and self._keyboard.knows(t_ms, hand):
+            self._jumps = 0  # the two hands have changed places in the list
+            self._swipe.reset()
             return False
         self._jumps += 1
         if self._jumps <= JUMPS:
@@ -219,8 +221,9 @@ class Reflex:
             return self._go(Mode.POINT if self.mode is Mode.TYPE else Mode.TYPE, "shaka")
         return [FindBox(self._cursor)] if fired is Pose.THUMB_UP else []
 
-    def _read_swipe(self, t_ms: int, palm, size: float) -> list[Event]:
-        at = (palm[0] / size, palm[1] / size) if self._pose is Pose.PALM else None
+    def _read_swipe(self, t_ms: int, hand: Hand) -> list[Event]:
+        (x, y), size = hand.palm, hand.size
+        at = (x / size, y / size) if hand.pose is Pose.PALM else None
         way = self._swipe.update(t_ms, at)
         return self.keyboard(way == "up", "swipe") if way else []
 
@@ -232,9 +235,10 @@ class Reflex:
 
     # ------------------------------------------------------------ POINT mode
 
-    def _point(self, t_ms: int, w, p, events: list[Event]) -> bool:
+    def _point(self, t_ms: int, hand: Hand, events: list[Event]) -> bool:
         """Returns whether the cursor is following the finger."""
-        palm = self._palm_x(t_ms, self._palm[0]), self._palm_y(t_ms, self._palm[1])
+        w, p = hand.w, hand.p
+        palm = self._palm_x(t_ms, hand.palm[0]), self._palm_y(t_ms, hand.palm[1])
         both = poses.out(w, 8) and poses.out(w, 12)
         swaying = _speed(self._gaps, t_ms, poses.gap(p)) > CLOSING and both
         folding = _speed(self._lifts, t_ms, poses.lift(p, w))
@@ -251,7 +255,7 @@ class Reflex:
         if self._join.down and not self._join.run:
             self._votes[poses.out(w, 16), poses.out(w, 20)] += 1
         if edge == "down":
-            self._pin(t_ms, palm, poses.size(p), events)
+            self._pin(t_ms, palm, hand.size, events)
         elif edge == "up":
             self._let_go(t_ms, w, events)
         elif self._join.down and not self._join.run:
@@ -358,49 +362,6 @@ class Reflex:
         w, h = self._screen
         return min(w - 1.0, max(0.0, p[0])), min(h - 1.0, max(0.0, p[1]))
 
-    # ------------------------------------------------------------- TYPE mode
-
-    def _type(self, t_ms: int, w, p, events: list[Event]) -> None:
-        left, top, right, bottom = layout.REACH
-        u, v = (min(1.0, max(0.0, c)) for c in self._across_reach(p[8]))
-        raw = left + u * (right - left), top + v * (bottom - top)
-        # Filtered in pixels, so that [pointer] tuning means the same in both modes.
-        smooth = (
-            self._aim_x(t_ms, raw[0] * self._pitch) / self._pitch,
-            self._aim_y(t_ms, raw[1] * self._pitch) / self._pitch,
-        )
-        ready = self._pose is not Pose.PALM and poses.reaching(w)
-        began = self._tap.update(t_ms, poses.lift(p, w), poses.lift(p, w, 12, 9), ready)
-        if began is not None:
-            if key := self._aimed(began):
-                events.append(KeyTap(key))
-        elif self._tap.since is None:
-            self._pen, self._key = smooth, layout.tap_at(smooth, self._key)
-        # else: the fingertip is dipping, and the light stays on the key that will be typed
-        else:
-            self._key = self._aimed(self._tap.since)
-        self._pens.append((t_ms, raw, self._key))
-        while self._pens[0][0] < t_ms - MEMORY_MS - self._cfg.tap.max_ms:
-            self._pens.popleft()
-
-    def _aimed(self, began: int) -> str | None:
-        """The key under the finger just before it dipped."""
-        aims = [(at, key) for t, at, key in self._pens if began - AIM_MS <= t <= began]
-        if not aims:
-            return None
-        x, y = (sum(at[i] for at, _ in aims) / len(aims) for i in (0, 1))
-        return layout.tap_at((x, y), aims[-1][1])
-
-
-def _world(hand: HandFrame | None) -> list | None:
-    """World points as nested lists (much faster than numpy here), None unless it is a real hand."""
-    if hand is None or not (np.isfinite(hand.world).all() and np.isfinite(hand.image).all()):
-        return None
-    w = hand.world.tolist()
-    if not PALM_M[0] < dist(w[0], w[9]) < PALM_M[1]:
-        return None
-    return w if np.ptp(hand.image[:, :2]) > 0.01 else None
-
 
 def _speed(history: deque, t_ms: int, value: float) -> float:
     """Remember a value and say how fast it has changed lately, per ms."""
@@ -409,15 +370,3 @@ def _speed(history: deque, t_ms: int, value: float) -> float:
         history.popleft()
     then, before = next(h for h in history if h[0] >= t_ms - SPEED_MS - 20)
     return abs(value - before) / (t_ms - then) if t_ms > then else 0.0
-
-
-def _pose(w, p) -> Pose:
-    pose = poses.pose(w)
-    if pose is Pose.THUMB_UP and not poses.thumb_is_up(p):
-        return Pose.OTHER
-    return pose
-
-
-def _middle(p) -> tuple[float, float]:
-    """The middle of the palm."""
-    return sum(p[i][0] for i in PALM) / 5, sum(p[i][1] for i in PALM) / 5

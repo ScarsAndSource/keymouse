@@ -5,7 +5,7 @@ import math
 import numpy as np
 from PySide6.QtGui import QColor
 
-from keymouse.contracts import Pose
+from keymouse.contracts import Finger, Pose
 from keymouse.halo import theme
 from keymouse.halo.theme import AURUM, EMBER, FROST, Follow, Ramp, clamp, smooth
 
@@ -21,6 +21,7 @@ PALM_SHARE = 0.46  # wrist to middle knuckle, as a share of an open hand's heigh
 GAP = 6.0  # like on a star chart, the lines stop short of the stars
 GATHER_MS = 380.0
 FOLD_MS = 420.0
+STILL_PX = 7.0
 
 
 def _scatter() -> np.ndarray:
@@ -34,24 +35,39 @@ def _scatter() -> np.ndarray:
 SCATTER = _scatter()
 
 
+def constellation(scene, pts: np.ndarray, bones: float, stars, size: float = 1.0) -> None:
+    """Draw 21 points as a hand. bones and stars: how bright. size: smaller stars, closer lines."""
+    a, b = pts[BONES[:, 0]], pts[BONES[:, 1]]
+    d = b - a
+    length, gap = np.hypot(*d.T), GAP * size
+    keep = length > gap * 2 + 2 * size
+    if bones > 0 and keep.any():
+        cut = d[keep] / length[keep, None] * gap
+        ends = np.concatenate([a[keep] + cut, b[keep] - cut], axis=1)
+        scene.lines(ends, FROST, 1.15, 0.62 * bones)
+    cores = [3.0 if i == INDEX else 2.0 if i in TIPS else 1.4 for i in range(21)]
+    scene.points([theme.star(FROST, core * size, scene.dpr) for core in cores], pts, stars)
+
+
 class Ghost:
     """21 stars and thin lines. Never the camera image."""
 
-    def __init__(self, height_px: float, aspect: float, dpr: float):
+    def __init__(self, height_px: float, aspect: float, dpr: float, whole: bool = False):
+        """whole: the stars are in place already, so that it only fades in and out."""
         self._height, self._aspect, self.dpr = height_px, aspect, dpr
         self._scale: float | None = None  # screen pixels per image height
         self._hold = np.zeros(2)  # from the tip of the index finger to the palm
         self._joints = Follow()  # relative to the palm
         self._palm = Follow()
         self._seen = Ramp()
-        self._gather = Ramp()
+        self._gather = Ramp(float(whole))
         self._folding = False
 
     def palm(self, now: float) -> np.ndarray | None:
         """Where letters come from and go back to."""
         return None if self._palm.goal is None else self._palm.at(now)
 
-    def see(self, hand: np.ndarray, at, squeeze: float, now: float, glide_ms: float) -> None:
+    def see(self, hand, at, squeeze: float, now: float, glide_ms=0.0, steps=Follow.STEPS) -> None:
         """Place the hand so that the tip of the index finger is at `at`.
 
         Joining two fingers or tapping moves the fingers, not the palm. So the palm keeps the
@@ -69,8 +85,16 @@ class Ghost:
         self._scale += (fit - self._scale) * 0.12
         follow = 0.03 + 0.25 * (1 - clamp(squeeze)) ** 4
         self._hold = self._hold + (hold * self._scale - self._hold) * follow
-        self._joints.aim((flat - palm) * self._scale, now)
-        self._palm.aim(np.asarray(at) + self._hold, now, glide_ms)
+        self._joints.aim(self._calm((flat - palm) * self._scale), now, steps=steps)
+        self._palm.aim(np.asarray(at) + self._hold, now, glide_ms, steps)
+
+    def _calm(self, joints: np.ndarray) -> np.ndarray:
+        """Hand points tremble by a pixel or two at rest. Only what is more than that is motion."""
+        if self._joints.goal is None:
+            return joints
+        step = joints - self._joints.goal
+        far = np.hypot(*step.T)[:, None]
+        return self._joints.goal + step * (0.25 + 0.75 * smooth(far / STILL_PX))
 
     def show(self, strength: float, now: float) -> None:
         self._seen.to(strength, 220, now)
@@ -108,24 +132,11 @@ class Ghost:
             home = joints + SCATTER * (1 - g) + swirl * (1 - g)
             lit = np.clip(gather * 4 - order, 0, 1) * (0.45 + 0.55 * g[:, 0])
         pts = home + palm
-        self._draw_bones(scene, pts, seen * clamp(gather * 3 - 2 if not self._folding else gather))
-        for i, (x, y) in enumerate(pts):
-            core = 3.0 if i == INDEX else 2.0 if i in TIPS else 1.4
-            scene.sprite(theme.star(FROST, core, self.dpr), x, y, seen * float(lit[i]))
+        bones = clamp(gather * 3 - 2 if not self._folding else gather)
+        constellation(scene, pts, seen * bones, seen * lit)
         if self._folding:
             flash = math.sin(math.pi * clamp(1 - gather)) ** 2 * clamp(2.2 - gather * 2.2)
             scene.sprite(theme.glow(FROST, 26, self.dpr), *palm, flash, add=True)
-
-    def _draw_bones(self, scene, pts: np.ndarray, alpha: float) -> None:
-        a, b = pts[BONES[:, 0]], pts[BONES[:, 1]]
-        d = b - a
-        length = np.hypot(*d.T)
-        keep = length > GAP * 2 + 2
-        if alpha <= 0 or not keep.any():
-            return
-        cut = d[keep] / length[keep, None] * GAP
-        ends = np.concatenate([a[keep] + cut, b[keep] - cut], axis=1)
-        scene.lines(ends, FROST, 1.15, 0.62 * alpha)
 
 
 HOLD_INKS = {Pose.FIST: EMBER, Pose.THUMB_UP: AURUM, Pose.SHAKA: AURUM}
@@ -152,10 +163,10 @@ class Ring:
     def at(self, now: float) -> np.ndarray | None:
         return None if self._at.goal is None else self._at.at(now)
 
-    def aim(self, at, now: float, glide_ms: float) -> None:
+    def aim(self, at, now: float, glide_ms: float = 0.0, steps: int = Follow.STEPS) -> None:
         if self._seen.at(now) == 0:
             self._at = Follow()
-        self._at.aim(at, now, glide_ms)
+        self._at.aim(at, now, glide_ms, steps)
 
     def show(self, strength: float, now: float) -> None:
         self._seen.to(strength, 160, now)
@@ -206,6 +217,46 @@ class Ring:
         if snap < 1:
             flash = (1 - snap) ** 2 * seen
             scene.sprite(theme.glow(self._ink, 30, self.dpr), x, y, flash * 0.8, add=True)
+
+
+class Second:
+    """The other hand at the keyboard. It looks like the first one, and comes and goes quietly."""
+
+    def __init__(self, height_px: float, aspect: float, dpr: float):
+        self._ghost, self._ring = Ghost(height_px, aspect, dpr, whole=True), Ring(dpr)
+        self._missed = True
+        self.key: str | None = None
+
+    def read(self, finger: Finger | None, board, now: float) -> None:
+        """One camera frame. A single one without the hand is a slip of the tracker."""
+        if finger is None or not (np.isfinite(finger.hand).all() and np.isfinite(finger.pen).all()):
+            if self._missed:
+                self.leave(now)
+            self._missed = True
+            return
+        self._missed, self.key = False, finger.key
+        at = board.to_screen(finger.pen)
+        self._ghost.see(finger.hand, at, finger.squeeze, now)
+        self._ghost.show(0.7, now)
+        self._ring.aim(at, now)
+        self._ring.squeeze(finger.squeeze, finger.down, FROST, now)
+        self._ring.show(1.0, now)
+
+    def leave(self, now: float) -> None:
+        self.key = None
+        self._ghost.show(0.0, now)
+        self._ring.show(0.0, now)
+
+    def pen(self, now: float) -> np.ndarray | None:
+        """Where its ring is on screen, None when it is not there."""
+        return None if self.key is None else self._ring.at(now)
+
+    def moving(self, now: float) -> bool:
+        return self._ghost.moving(now) or self._ring.moving(now)
+
+    def draw(self, scene, now: float) -> None:
+        self._ghost.draw(scene, now)
+        self._ring.draw(scene, now)
 
 
 class Outline:

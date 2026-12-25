@@ -31,6 +31,7 @@ AURUM = QColor("#FFB347")
 EMBER = QColor("#FF5A3C")
 SCRIM = QColor("#05060A")
 SCRIM_MAX = 0.45
+LINE_SCRIM = 0.62  # behind a single line of small text, which has to win over a full page
 
 KEY, WORD, WHISPER = "Medium", "SemiBold", "LightItalic"
 
@@ -84,37 +85,45 @@ class Ramp:
 class Follow:
     """Where to draw a moving thing between two camera frames.
 
-    The first draw after a frame covers half the step at once, the rest melts away before the
-    second draw: two even steps at 60 fps out of one at 30, with at most half a step of delay for
-    one draw. Extrapolating would remove even that, but it overshoots on every stop, and a ring
-    that swings past the real cursor looks broken.
+    One camera frame becomes as many even steps as there are draws until the next one, the first
+    of them at once: two at 30 frames a second, four at 15. Fewer would stand still in between,
+    which the eye sees as stutter. Extrapolating would be quicker, but it overshoots on every
+    stop, and a ring that swings past the real cursor looks broken.
     """
 
-    TAKE, MELT_MS, REST = 0.5, 8.0, 0.05
+    DRAW_MS, STEPS, REST = 1000 / 60, 4, 0.05
 
     def __init__(self):
         self.goal: np.ndarray | None = None
         self._off = np.zeros(1)
         self._t0 = 0.0
-        self._tau = self.MELT_MS
+        self._every = 2 * self.DRAW_MS  # between two goals, on average
+        self._ms = 1.0  # until the last step
+        self._tau = 0.0  # > 0: on a slow glide
 
-    def aim(self, goal, now: float, glide_ms: float = 0.0) -> None:
+    def aim(self, goal, now: float, glide_ms: float = 0.0, steps: int = STEPS) -> None:
         """glide_ms > 0 travels there slowly: for a change of anchor, not for hand motion."""
         goal = np.asarray(goal, float)
         if self.goal is None:
             self._off = np.zeros_like(goal)
         else:
             left = self._left(now)
+            gap = clamp(now - self._t0, self.DRAW_MS, self.STEPS * self.DRAW_MS)
+            self._every += (gap - self._every) * 0.3
             if glide_ms:
                 self._tau = glide_ms
             elif np.abs(left).max() < 2.0:
-                self._tau = self.MELT_MS
-            take = self.TAKE if self._tau == self.MELT_MS else 0.0
-            self._off = (left + self.goal - goal) * (1 - take)
+                self._tau = 0.0
+            self._off = left + self.goal - goal
+            if not self._tau:
+                n = min(steps, max(1, round(self._every / self.DRAW_MS)))
+                self._off *= 1 - 1 / n
+                self._ms = max(1.0, (n - 1) * self.DRAW_MS)
         self.goal, self._t0 = goal, now
 
     def _left(self, now: float) -> np.ndarray:
-        return self._off * math.exp(-max(0.0, now - self._t0) / self._tau)
+        age = max(0.0, now - self._t0)
+        return self._off * (math.exp(-age / self._tau) if self._tau else max(0, 1 - age / self._ms))
 
     def at(self, now: float) -> np.ndarray:
         left = self._left(now)
@@ -202,9 +211,11 @@ def mix(a: QColor, b: QColor, t: float) -> QColor:
 
 
 def _over(top: QColor, alpha: np.ndarray, bottom: np.ndarray) -> np.ndarray:
-    """Premultiplied source-over on an (h, w, 4) float buffer."""
+    """Premultiplied source-over on an (h, w, 4) float buffer, which is used up."""
     a = alpha[..., None]
-    return np.concatenate([rgb(top) * a, a], axis=2) + bottom * (1 - a)
+    bottom *= 1 - a
+    bottom += a * np.append(rgb(top), np.float32(1))
+    return bottom
 
 
 def _clear(shape: tuple[int, int]) -> np.ndarray:
@@ -249,7 +260,7 @@ def star(color: QColor, core: float, dpr: float) -> QPixmap:
 
 
 @lru_cache(maxsize=32)
-def veil(half_w: int, half_h: int, dpr: float) -> QPixmap:
+def veil(half_w: int, half_h: int, dpr: float, strength: float = SCRIM_MAX) -> QPixmap:
     """The scrim behind one line of text: a flat middle melting out to nothing."""
     w, h = round(half_w * 2 * dpr), round(half_h * 2 * dpr)
     # Worked out small and enlarged: nothing in it is sharp, and a new word is waiting for it.
@@ -257,7 +268,7 @@ def veil(half_w: int, half_h: int, dpr: float) -> QPixmap:
     y = np.linspace(-1, 1, max(3, h // 4), dtype=np.float32)
     end = min(half_h * 1.6, half_w)
     x = np.clip(np.abs(x) - (half_w - end), 0, None) / end
-    a = smooth(1 - np.hypot(*np.meshgrid(x, y))).astype(np.float32) * SCRIM_MAX
+    a = smooth(1 - np.hypot(*np.meshgrid(x, y))).astype(np.float32) * strength
     stretch = Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
     return to_pixmap(_over(SCRIM, a, _clear(a.shape))).scaled(w, h, *stretch)
 

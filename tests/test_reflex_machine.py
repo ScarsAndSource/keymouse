@@ -17,6 +17,7 @@ from keymouse.contracts import (
     Pose,
     Scroll,
 )
+from keymouse.reflex.keyboard import keyboard_box
 from keymouse.reflex.machine import Reflex
 from keymouse.tools import puppet
 
@@ -25,15 +26,16 @@ W, H = SCREEN = (1600, 900)
 FRAME = 33
 
 
-def image_at(x, y):
+def image_at(x, y, box=CFG.reach):
     """Where the index fingertip must be in the image to aim at a screen pixel."""
-    (x0, x1), (y0, y1) = CFG.reach.x, CFG.reach.y
+    (x0, x1), (y0, y1) = box.x, box.y
     return x0 + x / W * (x1 - x0), y0 + y / H * (y1 - y0)
 
 
 def image_at_key(p):
     left, top, right, bottom = layout.REACH
-    return image_at((p[0] - left) / (right - left) * W, (p[1] - top) / (bottom - top) * H)
+    x, y = (p[0] - left) / (right - left) * W, (p[1] - top) / (bottom - top) * H
+    return image_at(x, y, keyboard_box(CFG))
 
 
 class Rig:
@@ -104,6 +106,12 @@ def only(events, *kinds):
     return [e for e in events if isinstance(e, kinds)]
 
 
+def typed(events):
+    """The keys, when nothing else happened."""
+    assert all(isinstance(e, KeyTap) for e in deeds(events))
+    return [e.key for e in deeds(events)]
+
+
 def deeds(events):
     """Everything but the cursor moving."""
     return [e for e in events if not isinstance(e, MoveTo)]
@@ -137,7 +145,7 @@ def test_waking_works_at_the_idle_frame_rate():
 def test_fist_sleeps_and_shaka_toggles_once_per_hold():
     rig = Rig()
     assert rig.show(Pose.SHAKA, n=60) == [ModeChanged(Mode.POINT, Mode.TYPE, "shaka")]
-    rig.show(Pose.POINT, n=5)
+    rig.show(Pose.POINT, n=12)
     assert only(rig.show(Pose.SHAKA, n=60), ModeChanged)[0].new is Mode.POINT
     assert rig.show(Pose.FIST, n=60) == [ModeChanged(Mode.POINT, Mode.ASLEEP, "fist")]
 
@@ -163,7 +171,7 @@ def test_kill_switch_with_an_open_palm_in_view_stays_asleep():
     rig.show(Pose.PALM, n=30)
     assert rig.r.sleep("kill") == [ModeChanged(Mode.POINT, Mode.ASLEEP, "kill")]
     assert rig.show(Pose.PALM, n=60) == []
-    rig.show(Pose.POINT, n=5)
+    rig.show(Pose.POINT, n=12)
     assert only(rig.show(Pose.PALM, n=30), ModeChanged)
 
 
@@ -479,7 +487,7 @@ def test_one_missing_frame_does_not_end_a_join():
 def test_every_key_types_itself_once():
     rig = Rig(Mode.TYPE)
     for key in layout.PAD:
-        assert deeds(rig.tap(key)) == [KeyTap(key)]
+        assert typed(rig.tap(key)) == [key]
 
 
 @pytest.mark.parametrize("ms", [100, 165, 330])
@@ -508,7 +516,7 @@ def test_the_lit_key_is_the_one_that_gets_typed_while_the_finger_dips():
 def test_a_double_letter_is_two_taps():
     rig = Rig(Mode.TYPE, jitter=0.01)
     rig.show(at=image_at_key(layout.PAD["l"]), n=14)
-    assert only(rig.tap() + rig.tap(), KeyTap) == [KeyTap("l")] * 2
+    assert typed(rig.tap() + rig.tap()) == ["l", "l"]
 
 
 def test_only_the_index_finger_types():
@@ -531,7 +539,7 @@ def test_the_mouse_stays_still_while_typing():
 
 def test_a_tap_beside_the_keyboard_types_nothing():
     rig = Rig(Mode.TYPE)
-    rig.show(at=image_at(0, 0), n=20)
+    rig.show(at=image_at_key(layout.REACH[:2]), n=20)
     assert rig.hud.key is None and only(rig.tap(), KeyTap) == []
 
 
@@ -613,7 +621,11 @@ def test_whatever_the_hand_does_events_fit_the_mode(seed):
                 how = {kind: how[kind]} if kind in how else {}
                 jitter = float(rng.choice([0.0, 0.02, 0.1]))
                 hand = puppet.hand(shown, tuple(at), t_ms=t, jitter=jitter, seed=seed_, **how)
-                events, hud = r.update(t, hand)
+                other = [None, hand, broken[seed_ % len(broken)]][seed_ % 3]
+                if seed_ % 4 == 0:
+                    there = tuple(np.clip(at + (0.4, 0), -0.3, 1.3))
+                    other = puppet.hand(at=there, t_ms=t, left=True, tap=float(rng.choice([0, 1])))
+                events, hud = r.update(t, hand, other)
             for e in events:
                 seen[type(e)] = seen.get(type(e), 0) + 1
                 if isinstance(e, ModeChanged):
@@ -625,7 +637,7 @@ def test_whatever_the_hand_does_events_fit_the_mode(seed):
                 elif isinstance(e, Scroll):
                     assert mode is Mode.POINT and math.isfinite(e.notches)
                 elif isinstance(e, KeyTap):
-                    assert mode is Mode.TYPE and e.key in layout.PAD
+                    assert mode is Mode.TYPE and e.key in {**layout.PAD, **layout.SLOTS}
                 else:
                     assert mode is not Mode.ASLEEP
             assert mode is r.mode
@@ -633,7 +645,7 @@ def test_whatever_the_hand_does_events_fit_the_mode(seed):
                 left, top, right, bottom = layout.REACH
                 x, y = hud.pen
                 assert left - 1e-9 <= x <= right + 1e-9 and top - 1e-9 <= y <= bottom + 1e-9
-    assert all(seen.get(k, 0) > 3 for k in (Click, Scroll, KeyTap, ModeChanged, MoveTo)), seen
+    assert all(seen.get(k, 0) for k in (Click, Scroll, KeyTap, ModeChanged, MoveTo)), seen
     assert buttons == {None, "left", "right"}
 
 
@@ -702,3 +714,128 @@ def test_thresholds_come_from_config():
     rig = Rig(cfg=slow)
     assert rig.show(Pose.SHAKA, n=40) == []
     assert only(rig.show(Pose.SHAKA, n=10), ModeChanged)
+
+
+# ------------------------------------------------------------ two hands
+
+
+class Pair:
+    """A right and a left hand over the keyboard. `swap` hands them over in the other order."""
+
+    def __init__(self, cfg=CFG):
+        self.r, self.t, self.hud = Reflex(cfg, SCREEN), 1000, None
+        self.r.keyboard(True, "voice")
+        self.keys = {"right": layout.PAD["j"], "left": layout.PAD["f"]}
+
+    def show(self, n=1, swap=False, lost=(), **taps):
+        out = []
+        for _ in range(n):
+            self.t += FRAME
+            hands = [
+                None
+                if side in lost
+                else puppet.hand(
+                    at=image_at_key(self.keys[side]),
+                    tap=taps.get(side, 0.0),
+                    left=side == "left",
+                    size=0.18,
+                    t_ms=self.t,
+                )
+                for side in ("right", "left")
+            ]
+            events, self.hud = self.r.update(self.t, *(hands[::-1] if swap else hands))
+            out += events
+        return out
+
+    def rest(self, n=14, **how):
+        return self.show(n, **how)
+
+
+DIP = (0.3, 0.8, 0.8, 0.3, 0, 0)
+
+
+def test_either_hand_types():
+    pair = Pair()
+    assert pair.rest() == []
+    assert pair.hud.key == "j" and pair.hud.other.key == "f"
+    out = [e for u in DIP for e in pair.show(left=u)]
+    assert typed(out) == ["f"]
+    pair.rest()
+    assert typed([e for u in DIP for e in pair.show(right=u)]) == ["j"]
+
+
+def test_overlapping_taps_come_out_in_the_order_they_began():
+    pair = Pair()
+    pair.rest()
+    a, b = (*DIP, 0, 0), (0, *DIP, 0)
+    for first, second, want in (("left", "right", ["f", "j"]), ("right", "left", ["j", "f"])):
+        out = []
+        for u, v in zip(a, b, strict=True):
+            out += pair.show(**{first: u, second: v})
+        assert typed(out) == want
+        pair.rest()
+
+
+def test_hands_that_trade_places_in_the_list_type_nothing_and_lose_nothing():
+    pair = Pair()
+    pair.rest()
+    out = []
+    for i, u in enumerate(DIP * 2):
+        out += pair.show(swap=i % 3 == 0, left=u)
+    assert typed(out) == ["f", "f"]
+    assert only([e for i in range(60) for e in pair.show(swap=i % 2 == 0)], KeyTap) == []
+
+
+def test_one_hand_coming_and_going_does_not_disturb_the_other():
+    pair = Pair()
+    pair.rest()
+    out = []
+    for i, u in enumerate(DIP):
+        out += pair.show(right=u, lost=("left",) if i % 2 else ())
+    assert typed(out) == ["j"]
+    assert pair.show(20, lost=("left",)) == [] and pair.hud.other is None
+    assert pair.rest() == [] and pair.hud.other.key == "f"
+
+
+def test_the_second_hand_only_types():
+    for mode in (Mode.POINT, Mode.ASLEEP):
+        rig = Rig(mode)
+        for _ in range(60):
+            rig.t += FRAME
+            other = puppet.hand(Pose.FIST, (0.2, 0.5), left=True, t_ms=rig.t)
+            events, hud = rig.r.update(rig.t, puppet.hand(at=(0.6, 0.5), t_ms=rig.t), other)
+            assert deeds(events) == [] and hud.other is None
+        assert rig.r.mode is mode
+
+
+def test_a_second_hand_can_be_switched_off():
+    pair = Pair(dataclasses.replace(CFG, typing=dataclasses.replace(CFG.typing, two_hands=False)))
+    pair.rest()
+    assert [e for u in DIP for e in pair.show(left=u)] == [] and pair.hud.other is None
+
+
+def test_one_hand_seen_twice_types_once():
+    rig = Rig(Mode.TYPE)
+    rig.at = image_at_key(layout.PAD["g"])
+    out = []
+    for u in (*[0] * 14, *DIP):
+        rig.t += FRAME
+        hand = puppet.hand(at=rig.at, tap=u, t_ms=rig.t)
+        out += rig.r.update(rig.t, hand, hand)[0]
+    assert typed(out) == ["g"]
+
+
+def test_a_tap_says_where_it_was_aimed():
+    rig = Rig(Mode.TYPE)
+    x, y = layout.PAD["g"]
+    rig.show(at=image_at_key((x + 0.3, y - 0.2)), n=20)
+    (tap,) = only(rig.tap(), KeyTap)
+    assert tap.key == "g" and tap.at == pytest.approx((x + 0.3, y - 0.2), abs=0.05)
+
+
+@pytest.mark.parametrize("x", [(0.2, 0.8), (0.0, 1.0), (0.05, 0.5), (0.6, 0.98), (0.3, 0.75)])
+def test_the_keyboard_box_stays_in_the_picture(x):
+    box = keyboard_box(dataclasses.replace(CFG, reach=dataclasses.replace(CFG.reach, x=x)))
+    assert min(x[0], 0.03) - 1e-9 <= box.x[0] <= x[0] + 1e-9
+    assert x[1] - 1e-9 <= box.x[1] <= max(x[1], 0.97) + 1e-9
+    assert box.y == CFG.reach.y

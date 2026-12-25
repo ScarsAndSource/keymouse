@@ -1,3 +1,4 @@
+import math
 import random
 from statistics import pstdev
 
@@ -168,10 +169,23 @@ def fires(hold, poses, dt=100):
 def test_hold_fires_once_forgives_slips_and_needs_an_end():
     f, o = Pose.FIST, None
     assert fires(Hold(), [f] * 20) == [6]
-    assert fires(Hold(), [f, f, f, o, o, f, f, f, f]) == [6]
-    assert fires(Hold(), [f, f, f, o, o, o, f, f, f, f]) == []
-    assert fires(Hold(), [f] * 10 + [o] * 2 + [f] * 10) == [6]
-    assert fires(Hold(), [f] * 10 + [o] * 3 + [f] * 10) == [6, 19]
+    assert fires(Hold(), [f, f, f, o, f, f, f, f]) == [6]
+    assert fires(Hold(), [f, f, f, o, o, f, f, f, f]) == []
+    assert fires(Hold(), [f] * 10 + [o] * 3 + [f] * 10) == [6]
+    assert fires(Hold(), [f] * 10 + [o] * 4 + [f] * 10) == [6, 20]
+
+
+def test_hold_forgives_the_same_time_at_any_frame_rate():
+    f, o = Pose.FIST, None
+    for dt, slips in ((33, 3), (64, 2)):
+        assert fires(Hold(), [f] * 5 + [o] * slips + [f] * 20, dt)
+        first = fires(Hold(), [f] * 5 + [o] * slips + [f] * 20, dt)[0]
+        assert first == math.ceil(600 / dt), dt
+
+
+def test_a_relaxing_hand_does_not_undo_what_it_did():
+    f, o = Pose.FIST, None
+    assert fires(Hold(), [f] * 20 + ([o] * 8 + [f] * 25) * 5, 33) == [19]
 
 
 def test_hold_never_completes_on_a_misread_or_across_a_stall():

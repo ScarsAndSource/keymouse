@@ -71,12 +71,28 @@ class Tap:
     """
 
     REST_MS = 300  # the height before a tap is what the finger mostly had for this long
+    BORN_MS = 150  # a hand that has just come into the picture is not believed for this long
     SLOW_MS = 45  # a camera this slow may catch only one frame of a quick tap
     ALONE = 0.7  # another finger dipping this much along means that the whole hand nodded
+    FALL_MS = 230  # a finger that takes longer to get down is sinking, not tapping
+    BACK = 0.07  # palm lengths it must come back at least: less is noise
+    AREA_MS = 65  # depth times time, in units of `press`: tells a tap from noise at any frame rate
+    SHARE = 0.5  # of your lazier taps lately that must be reached
+    PRIOR = 4  # taps that [tap] press counts for, until there are real ones
+    RECENT = 12  # taps
+    PRESS = (0.11, 0.2)
+    EDGE = 0.04  # palm lengths: where a dip begins, whatever the threshold
 
     def __init__(self, cfg: TapCfg):
         self._cfg = cfg
+        self._depths: deque[float] = deque([cfg.press / self.SHARE] * self.PRIOR, self.RECENT)
+        self._learn()
         self.reset()
+
+    def _learn(self) -> None:
+        """`press` follows how deep this finger has been tapping lately."""
+        lazy = sorted(self._depths)[len(self._depths) // 4]
+        self.press = min(self.PRESS[1], max(self.PRESS[0], self.SHARE * lazy))
 
     def reset(self) -> None:
         self._seen: deque[tuple[int, float, float, bool]] = deque()  # see update()
@@ -86,41 +102,52 @@ class Tap:
     def _end(self) -> None:
         self.since: int | None = None  # when the dip in progress began
         self._rest = self._low = 0.0
+        self._low_ms = 0
         self._other_rest = self._other_low = 0.0
         self._deep = 0  # frames that were clearly down
+        self._area = 0.0  # palm lengths times ms
 
     def depth(self) -> float:
         """0..1 of what a tap needs, for the light."""
         if not self._seen:
             return 0.0
         rest = self._rest if self.since is not None else self._usual()
-        return min(1.0, max(0.0, (rest - self._seen[-1][1]) / self._cfg.press))
+        return min(1.0, max(0.0, (rest - self._seen[-1][1]) / self.press))
 
     def update(self, t_ms: int, height: float, other: float, ready: bool) -> int | None:
         """Returns the time the dip began once a tap is complete.
 
         height and other: of the tapping finger and of its neighbour. ready: the finger is out.
         """
-        self._before_ms = self._seen[-1][0] if self._seen else t_ms
+        if not self._seen:
+            self._quiet_until = t_ms + self.BORN_MS
+        before_ms = self._seen[-1][0] if self._seen else t_ms
         self._seen.append((t_ms, height, other, ready))
         while self._seen[0][0] < t_ms - self.REST_MS:
             self._seen.popleft()
         if self.since is None:
-            if self._quiet_until is None or t_ms >= self._quiet_until:
+            if t_ms >= self._quiet_until:
                 self._look_for_a_start()
             return None
-        self._low, self._other_low = min(self._low, height), min(self._other_low, other)
+        if height < self._low:
+            self._low, self._low_ms = height, t_ms
+        self._other_low = min(self._other_low, other)
         dip = self._rest - self._low
-        self._deep += self._rest - height > self._cfg.press / 3
+        self._deep += self._rest - height > self.press / 3
+        self._area += (self._rest - height) * min(t_ms - before_ms, 100)
         if t_ms - self.since > self._cfg.max_ms:
             self._restart()
-        elif height >= self._low + self._cfg.rebound * dip:
+        elif height >= self._low + max(self._cfg.rebound * dip, self.BACK):
             began, deep = self.since, self._deep
             nodded = self._other_rest - self._other_low > self.ALONE * dip
+            sank = self._low_ms - began > self.FALL_MS + t_ms - before_ms
+            faint = self._area < self.press * self.AREA_MS
             self._restart()
-            slow = t_ms - self._before_ms > self.SLOW_MS
-            if (deep >= 2 or slow) and not nodded:  # one frame alone is a tracking glitch
+            slow = t_ms - before_ms > self.SLOW_MS
+            if (deep >= 2 or slow) and not (nodded or sank or faint):  # one frame alone is a glitch
                 self._quiet_until = t_ms + self._cfg.gap_ms
+                self._depths.append(dip)
+                self._learn()
                 return began
         return None
 
@@ -132,16 +159,22 @@ class Tap:
     def _look_for_a_start(self) -> None:
         rest = self._usual()
         now = self._seen[-1][1]
-        if rest - now < self._cfg.press:
+        if rest - now < self.press:
             return
-        edge = rest - self._cfg.press / 2
+        edge = rest - min(self.EDGE, self.press / 2)
         began, _, other, ready = next(s for s in reversed(self._seen) if s[1] > edge)
         if not ready:
             return
         self.since, self._other_rest = began, other
         self._rest, self._low, self._other_low = rest, now, self._seen[-1][2]
-        low = rest - self._cfg.press / 3
+        self._low_ms = self._seen[-1][0]
+        low = rest - self.press / 3
         self._deep = sum(t > began - 70 and h < low for t, h, _, _ in self._seen)
+        last = began
+        for t, h, _, _ in self._seen:
+            if t > began:
+                self._area += (rest - h) * min(t - last, 100)
+                last = t
 
     def _restart(self) -> None:
         self._end()
@@ -227,42 +260,49 @@ class Grip:
 
 
 class Hold:
-    """Charges while a pose is held. Forgives brief misreads and fires once until the pose ends."""
+    """Charges while a pose is held. Forgives brief misreads.
 
-    SLIPS = 2  # frames
+    A pose that has had its effect must be gone for a while before it counts again: a hand that
+    relaxes flickers between poses, and must not undo what it has just done.
+    """
+
+    SLIP_MS = 130  # a misread this short is forgiven: one frame at 15 fps, 3 at 30
+    REST_MS = 350
     MAX_STEP_MS = 250  # a stalled camera must not complete a hold on two frames
 
     def __init__(self):
         self.reset()
 
     def reset(self) -> None:
-        self._pose = None
-        self._ms = self._slips = 0
-        self._spent = False
+        self._pose = self._spent = None
+        self._ms = self._away = self._rest = 0
 
     def spend(self) -> None:
-        """Whatever is held now has had its effect: it must end before it counts again."""
-        self._spent = True
+        """Whatever is held now has had its effect."""
+        if self._pose is not None:
+            self._spent, self._rest = self._pose, self.REST_MS
+        self._ms = 0
 
     def update(self, dt_ms: int, pose, limits: dict) -> object | None:
         """`pose` is None when nothing holdable is seen. Returns the pose that just fired."""
-        if pose is self._pose:
-            self._slips = 0
-        elif self._slips < self.SLIPS and self._pose is not None:
-            self._slips += 1
-        else:
-            self._pose, self._spent = pose, False
-            self._ms = self._slips = 0
+        step = min(dt_ms, self.MAX_STEP_MS)
+        if self._spent is not None:
+            self._rest = self.REST_MS if pose is self._spent else self._rest - step
+            if self._rest <= 0:
+                self._spent = None
+        self._away = 0 if pose is self._pose else self._away + step
+        if self._away and (self._pose is None or self._away > self.SLIP_MS):
+            self._pose, self._ms, self._away = pose, 0, 0
             return None
-        self._ms += min(dt_ms, self.MAX_STEP_MS)
+        self._ms += step
         limit = limits.get(self._pose)
-        if self._spent or self._slips or limit is None or self._ms < limit:
+        if self._away or self._pose is self._spent or limit is None or self._ms < limit:
             return None
-        self._spent = True
+        self.spend()
         return self._pose
 
     def progress(self, limits: dict) -> tuple | None:
         limit = limits.get(self._pose)
-        if self._spent or not limit or not self._ms:
+        if self._pose is self._spent or not limit or not self._ms:
             return None
         return self._pose, min(1.0, self._ms / limit)

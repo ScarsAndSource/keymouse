@@ -89,7 +89,8 @@ class ModeChanged:
 class KeyTap:
     """The index finger tapped a key. One tap, one of these."""
 
-    key: str  # a name from layout.PAD
+    key: str  # a name from layout.PAD or layout.SLOTS
+    at: tuple[float, float] | None = None  # where the finger aimed, key widths; None: its centre
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +124,17 @@ Event = MoveTo | Click | Scroll | ModeChanged | KeyTap | FindBox
 
 
 @dataclass(frozen=True, slots=True)
+class Finger:
+    """The second hand at the keyboard. It types and does nothing else."""
+
+    hand: np.ndarray  # (21, 3) image points
+    pen: tuple[float, float]  # key widths
+    key: str | None = None
+    squeeze: float = 0.0
+    down: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class HudFrame:
     """What reflex knows after one hand frame. Halo interpolates between these."""
 
@@ -139,6 +151,7 @@ class HudFrame:
     hold: tuple[Pose, float] | None = None  # a held pose charging up, 0..1
     stroke: np.ndarray | None = None  # (n, 2) key widths, the sweep so far
     parked: bool = False  # clutch: index curled, cursor deliberately still
+    other: Finger | None = None  # TYPE mode only
 
 
 # --------------------------------------------------------------------------
@@ -157,8 +170,24 @@ class WordResolved:
 
 @dataclass(frozen=True, slots=True)
 class KeyTapped:
-    key: str  # a name from layout.PAD
+    key: str  # a name from layout.PAD or layout.SLOTS
     at: tuple[float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class Words:
+    """What the strip above the digits offers now, left to right. Empty options clear it."""
+
+    options: tuple[str, ...] = ()  # up to three
+    chosen: int | None = None  # this one will be typed when you tap space; None: what you tapped
+
+
+@dataclass(frozen=True, slots=True)
+class Corrected:
+    """A word was replaced as you finished it. Delete, tapped next, brings back `old`."""
+
+    old: str
+    new: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +262,8 @@ class Notice:
 Cue = (
     WordResolved
     | KeyTapped
+    | Words
+    | Corrected
     | WordDeleted
     | OrbHint
     | WordSwapped

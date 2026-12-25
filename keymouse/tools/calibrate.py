@@ -39,9 +39,10 @@ RELEASE_AT = 0.5
 
 DIP = 0.06  # palm lengths: less than this is not a tap but a tremor
 PRESS_AT = 0.45  # share of your lazier taps that has to be reached
-PRESS = (0.08, 0.3)
+PRESS = (0.1, 0.3)  # below this the camera was too slow to see your taps, or they were noise
 MIN_SPAN = (0.45, 0.4)  # a smaller reach box makes the cursor twitchy and the keys tiny
 MOVED = 0.1  # less travel than this on either axis and nothing was traced
+SLOW_FPS = 25
 EDGE = (0.05, 0.95)  # beyond this, parts of the hand leave the picture
 
 
@@ -301,12 +302,15 @@ def main() -> int:
     path = config.HOME / "config.toml"
     cfg = config.load(path)
     camera = Camera(cfg.camera)
-    looks = watch(camera, every_frame(cfg), asleep=lambda: False, stop=threading.Event())
+    never = lambda: False  # noqa: E731
+    looks = watch(camera, every_frame(cfg), asleep=never, stop=threading.Event(), both=never)
     session = Session(cfg.camera.width / cfg.camera.height)
+    times = []
     quit_early = False
     try:
         for look in looks:
             session.feed(look)
+            times.append(look.t_ms)
             canvas = np.zeros((cfg.camera.height, cfg.camera.width, 3), np.uint8)
             draw(canvas, session, look)
             quit_early = not show("KEYMOUSE calibration", canvas)
@@ -323,6 +327,8 @@ def main() -> int:
         print("I saw no hand for a while, so nothing was changed. Check the camera and the light.")
         return 1
     changes, lines = session.result(cfg)
+    if len(times) > 1 and (fps := 1000 / float(np.median(np.diff(times)))) < SLOW_FPS:
+        lines.append(f"The camera gives only {fps:.0f} pictures a second. More light helps.")
     print("\n".join(lines))
     if not changes:
         return 1

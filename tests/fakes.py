@@ -1,5 +1,9 @@
 """Stand-ins for Windows: a text box that behaves, and a mouse that only takes notes."""
 
+import math
+
+from keymouse.scribe.speller import Guess
+
 
 class FakeTouch:
     def __init__(self):
@@ -51,8 +55,10 @@ class FakeTouch:
         return self.edit(0, text)
 
     def backspace(self, n):
+        if not self.armed or self.blocked:
+            return False
         self.box = self.box[: max(0, len(self.box) - n)]
-        return self.armed and not self.blocked
+        return True
 
     def tap_key(self, name):
         if not self.armed or self.blocked:
@@ -96,3 +102,27 @@ class FakeSpellbook:
 
     def match(self, points):
         return self.answer
+
+
+class FakeSpeller:
+    """Knows a handful of words."""
+
+    def __init__(self, fixes=None, words=("hello", "the", "then", "a", "cat")):
+        self.fixes = {"teh": "the", "helo": "hello", "recieve": "receive", **(fixes or {})}
+        self.words = set(words)
+        self.asked = []
+
+    def learn(self, *words):
+        self.words.update(words)
+
+    def known(self, word):
+        return word in self.words
+
+    def guess(self, typed, at):
+        assert len(at) == len(typed) or "'" in typed
+        self.asked.append(typed)
+        w = typed.lower()
+        best = None if w in self.words else self.fixes.get(w)
+        more = tuple(sorted(x for x in self.words if x.startswith(w) and x != w))
+        options = (() if w in self.words else (typed,)) + ((best,) if best else ()) + more
+        return Guess(options[:3], best, 9.0 if best else -math.inf, w in self.words)

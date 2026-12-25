@@ -269,7 +269,8 @@ def test_main_end_to_end(monkeypatch, tmp_path, capsys, moving, stays_open, code
         def close(self):
             pass
 
-    def fake_watch(camera, cfg, asleep, stop):
+    def fake_watch(camera, cfg, asleep, stop, both):
+        assert not both()
         yield from perform(moving=moving)
 
     monkeypatch.setattr(config, "HOME", tmp_path)
